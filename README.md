@@ -124,8 +124,26 @@ magpie plugin add ./magpie-research-library
 几个注意事项：
 
 - **agent 用工具加了资源后，页面需要重新打开**（切走再切回标签页）才能看到新条目；如果仍是旧数据，把插件在 Plugins 里关掉再打开，强制 magpie 重新读取 options。
-- 页面可联网（v0.5.1 实测）：页面内添加资源会自动抓 star / Skill 信息；图标默认显示内置品牌图标（非字母头像），agent 跑 `refresh_icons` 可换成真实头像/favicon。
+- **页面抓取的可用性取决于 magpie 的沙箱策略**：magpie 官方文档描述页面运行在 `connect-src 'none'` 的沙箱 iframe 中，理论上会拦截页面发起的外部网络请求；实测在本机 v0.5.x 上页面 `fetch` 可以拿到 GitHub API 的响应（含 403 限流），因此 star / Skill 描述主要由页面直接抓。若你的 magpie 版本启用了严格 CSP 导致页面抓取失败，表现是补全提示里「N 条抓取失败」——此时用 agent 侧的 `enrich` 工具补齐即可（agent 工具在插件宿主里运行，不受页面沙箱限制）。图标无论如何都会显示内置品牌图标，不会退化成字母头像。
 - 备份：页面「导出」复制/下载 JSON 存好即可；「导入」可合并（去重）或整体替换。
+
+## 发布与安装规范
+
+本仓库按 magpie 的 GitHub 插件发布规范组织：
+
+| 要求 | 本仓库的落实 |
+|---|---|
+| 仓库公开、`package.json` 在根目录 | 已满足，`package.json` 即根目录插件清单 |
+| 加载的文件必须提交进仓库 | `index.js` / `lib.js` / `page/` / `data/` 全部入库，无构建产物依赖 |
+| 仓库打 `magpie-plugin` topic | 已打（另有 `magpie`、`opencode-plugin`、`research`、`research-library`） |
+| 标准 LICENSE 文件 | `LICENSE` 为未改写的 MIT 正文，GitHub 可识别为 MIT，与 `package.json` 的 `license` 一致 |
+| 非 fork、非归档 | 已满足 |
+| 展示字段 | `magpie.name`（≤80 字节）、`magpie.summary`（中英各 ≤300 字节）、`magpie.icon`（data URI，<1 MB） |
+| 安装命令 | `magpie plugin add github:Alleyf/magpie-research-library` |
+
+安装后 magpie 会把它列在 **Plugins → 发现 → 非官方插件 · GitHub**（magpie 最多每十分钟同步一次 GitHub，仓库打上 topic 后几分钟内出现）。分享链接：`https://usemagpie.ai/p/github/Alleyf/magpie-research-library`。
+
+版本更新：改完代码请同时 `bump package.json` 的 `version` 再提交，否则用户侧不会收到更新提示。GitHub 插件没有版本号可比，magpie 以分支/标签指向的提交判断是否有更新。
 
 ## 与 Muse 版的关系
 
