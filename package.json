@@ -1,0 +1,46 @@
+{
+  "dependencies": {
+    "@opencode-ai/plugin": "^1.0.0"
+  },
+  "description": "科研资源库：页面 + agent 工具 + 科研拓扑图。收藏、搜索、评估 Skill / 提示词 / GitHub 仓库 / 论文 / 推特帖子、抖音/小红书/B站分享与笔记，按科研环节连成拓扑（前后衔接/并列替换/配合组合/参考启发），所有 agent 都能查、能加、能维护关系。自动抓图标、GitHub star 数与 Skill 描述。集合与环节完全由用户管理。",
+  "files": [
+    "index.js",
+    "lib.js",
+    "data",
+    "page",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "research",
+    "library",
+    "skills"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Alleyf/magpie-research-library"
+  },
+  "magpie": {
+    "name": "科研资源库",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjM2EzYTM4IiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNNCAxOS41QTIuNSAyLjUgMCAwIDEgNi41IDE3SDIwIi8+PHBhdGggZD0iTTYuNSAySDIwdjIwSDYuNUEyLjUgMi41IDAgMCAxIDQgMTkuNXYtMTVBMi41IDIuNSAwIDAgMSA2LjUgMnoiLz48Y2lyY2xlIGN4PSIxNS41IiBjeT0iOC41IiByPSIyLjIiLz48cGF0aCBkPSJNMTcuMiAxMC4yIDE5LjUgMTIuNSIvPjwvc3ZnPgo=",
+    "page": {
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "title": "科研资源库",
+      "titles": {
+        "en": "Research Library",
+        "zh": "科研资源库"
+      }
+    },
+    "summary": {
+      "en": "Research library with a dynamic topology graph of your workflow stages and resource relations, plus agent tools.",
+      "zh": "收藏与检索科研资源，并按科研环节连成动态拓扑图；页面管理，agent 可查可加可维护关系。"
+    }
+  },
+  "main": "./index.js",
+  "name": "magpie-research-library",
+  "type": "module",
+  "version": "0.5.3"
+}

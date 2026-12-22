@@ -1,0 +1,647 @@
+{
+ "version": 1,
+ "collections": [
+  {
+   "description": "写作、绘图、投稿与审稿",
+   "id": 2,
+   "name": "论文写作",
+   "color": "#8a6d3b",
+   "icon": ""
+  },
+  {
+   "description": "代码、环境、训练与复现",
+   "id": 3,
+   "name": "实验工程",
+   "color": "#4d7a52",
+   "icon": ""
+  },
+  {
+   "description": "随手收藏，稍后再判断",
+   "id": 4,
+   "name": "待整理收件箱",
+   "color": "#7a7468",
+   "icon": ""
+  }
+ ],
+ "stages": [
+  {
+   "id": "stage-survey",
+   "name": "选题调研",
+   "order": 0,
+   "color": "#3f5a7a"
+  },
+  {
+   "id": "stage-design",
+   "name": "方案设计",
+   "order": 1,
+   "color": "#6b5b95"
+  },
+  {
+   "id": "stage-experiment",
+   "name": "实验实现",
+   "order": 2,
+   "color": "#4d7a52"
+  },
+  {
+   "id": "stage-figure",
+   "name": "数据绘图",
+   "order": 3,
+   "color": "#4d7a74"
+  },
+  {
+   "id": "stage-writing",
+   "name": "论文写作",
+   "order": 4,
+   "color": "#8a6d3b"
+  },
+  {
+   "id": "stage-polish",
+   "name": "润色投稿",
+   "order": 5,
+   "color": "#a35b32"
+  }
+ ],
+ "resources": [
+  {
+   "collectionId": 2,
+   "command": "git clone https://github.com/gulucaptain/Best-Paper-Writing-Skill.git && cd Best-Paper-Writing-Skill && ./install.sh claude",
+   "createdAt": "2026-12-21T15:47:56.225Z",
+   "id": 21,
+   "notes": "Claude/Codex/Gemini 均可；Codex 用 ./install.sh codex。语料为 CVPR 22 / ICCV 12 / NeurIPS 26（2021–2025），规则源于英文论文，产出英文稿，中文可作输入说明。GitHub 约 1880 stars（2026-12-21 查）。",
+   "rating": 4,
+   "scenario": "写摘要与引言、方法/实验章节起草、投稿前查 AI 式套话",
+   "source": "GitHub · gulucaptain",
+   "status": "待评估",
+   "summary": "从 60 篇 CVPR/ICCV/NeurIPS 获奖论文蒸馏的写作 Skill：按最佳论文的论证方式起草标题、摘要、引言、方法与实验，未提供的数字与引用留 [TODO] 不编造，附风格检查器。",
+   "tags": [
+    "写作",
+    "Skill",
+    "最佳论文",
+    "摘要引言"
+   ],
+   "title": "Best-Paper-Writing-Skill",
+   "type": "Skill",
+   "url": "https://github.com/gulucaptain/Best-Paper-Writing-Skill",
+   "icon": "data:image/jpeg;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T15:47:56.225Z",
+   "stage": "stage-writing",
+   "nodeOrder": 1,
+   "stars": 1880,
+   "starsAt": "2026-12-21T15:47:56.225Z"
+  },
+  {
+   "collectionId": 2,
+   "command": "",
+   "createdAt": "2026-12-21T12:48:37.836Z",
+   "id": 20,
+   "notes": "",
+   "rating": 3,
+   "scenario": "",
+   "source": "推特 / X",
+   "status": "待评估",
+   "summary": "完美AI写作的prompt",
+   "tags": [
+    "推特",
+    "XN947289"
+   ],
+   "title": "完美AI写作的prompt",
+   "type": "推特",
+   "url": "https://x.com/XN947289/status/2134641451200094567",
+   "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAB90lEQVR42u1XMZaCMBAddxvL2FnmCLGj5Agp6bS0E08gN4AbYGeJrRWtXY6AN4iWVn+r8JBESFz3bbGb96ZgIMxn/syfMCEi0C+uD/rl9Q/AAlBVFQFwmpQyOIBSanQvusYYQ9M00Fojy7LWtNbQWoNzjv6eZ5bnOQAgy7Kh52xnHMcAgDRNW99qtQIA1HXtFXy32/kEdwMgIhRFAQAQQrS+/X5vAXPZZrMBAFRV5QPWfcNQ0TQNGGMWPc+oEEIAwMO+lwB0qcjz3PK5qOCct6ADamX4AUNFHMeWr0uFCR5aqKMAGGNQSllUKKXaYOa6D/QtALq8dotKCAGtNZRSKMvSqzhfBkBESNPUCmJ8nu32PQBEhLquLY7run419eEAOOfQWj90gPEFtN2DfRJR5qvr1+uV7vc7rddrut1udD6fW1+SJDSdTul0OgXPC7yShb5KVlX1c13Qb0kAVtpdyvl2AOYr0zRtO8Clkl3f2wC4ppsr7UYlpZTvA2CCF0URNLC+PYyICFJKAIBSanBglWVpKafn2WG84semm0n7crkcVM4gACGj9dk5waWcXgDMC/u97nN2cKnkEBVOJTwcDhRFEW23Wzoej15qdrlcaDabUZIkxDmnxWJBQgiaz+cURVGrnKNKGHCYHMxcfz2jYvL/b/jnAXwB5VpMba3lbQcAAAAASUVORK5CYII=",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T12:48:37.836Z",
+   "stage": "stage-writing",
+   "nodeOrder": 2
+  },
+  {
+   "collectionId": 2,
+   "command": "pipx install \"tavotto[worker]\"",
+   "createdAt": "2026-12-21T09:36:47.896Z",
+   "id": 19,
+   "notes": "有 Windows/macOS 桌面版，也可接 Codex / Claude Code 插件；AGPL-3.0。",
+   "rating": 5,
+   "scenario": "实验图定稿、多面板拼图、投稿前检查",
+   "source": "GitHub · Tavotto",
+   "status": "待评估",
+   "summary": "把 AI/matplotlib 画的科研图打磨到可投稿：画布上改标题图例曲线、多面板按毫米排版、导出前按期刊规范检查（字号下限、栏宽、dpi），脚本不动。",
+   "tags": [
+    "绘图",
+    "matplotlib",
+    "投稿",
+    "桌面应用"
+   ],
+   "title": "Tavotto",
+   "type": "GitHub 仓库",
+   "url": "https://github.com/Tavotto/Tavotto",
+   "icon": "data:image/png;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.896Z",
+   "stage": "stage-figure",
+   "nodeOrder": 1
+  },
+  {
+   "collectionId": 2,
+   "command": "",
+   "createdAt": "2026-12-21T09:36:47.883Z",
+   "id": 18,
+   "notes": "",
+   "rating": 4,
+   "scenario": "设计 Figure 1、方法图前找灵感",
+   "source": "GitHub · qwdwqfwq",
+   "status": "待评估",
+   "summary": "顶会论文配图画廊，作图前找版式与风格参考。",
+   "tags": [
+    "绘图",
+    "顶会",
+    "参考"
+   ],
+   "title": "topconf-paper-figure-gallery",
+   "type": "GitHub 仓库",
+   "url": "https://github.com/qwdwqfwq/topconf-paper-figure-gallery",
+   "icon": "data:image/jpeg;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.883Z",
+   "stage": "stage-figure",
+   "nodeOrder": 2
+  },
+  {
+   "collectionId": 2,
+   "command": "",
+   "createdAt": "2026-12-21T09:36:47.870Z",
+   "id": 17,
+   "notes": "",
+   "rating": 4,
+   "scenario": "日常科研流程提效",
+   "source": "GitHub · Imbad0202",
+   "status": "待评估",
+   "summary": "学术研究 Skill 集合，覆盖科研工作流多个环节。",
+   "tags": [
+    "科研方法",
+    "Skill集"
+   ],
+   "title": "academic-research-skills",
+   "type": "Skill",
+   "url": "https://github.com/Imbad0202/academic-research-skills",
+   "icon": "data:image/png;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.870Z",
+   "stage": "stage-design",
+   "nodeOrder": 1
+  },
+  {
+   "collectionId": 2,
+   "command": "",
+   "createdAt": "2026-12-21T09:36:47.857Z",
+   "id": 16,
+   "notes": "",
+   "rating": 3,
+   "scenario": "方法架构图、流程示意图",
+   "source": "GitHub · Sleepy-Avacado",
+   "status": "待评估",
+   "summary": "生成论文示意图/架构图的 Skill。",
+   "tags": [
+    "绘图",
+    "示意图",
+    "Skill"
+   ],
+   "title": "FigGenie-paper-diagram-skill",
+   "type": "Skill",
+   "url": "https://github.com/Sleepy-Avacado/FigGenie-paper-diagram-skill",
+   "icon": "data:image/jpeg;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.857Z",
+   "stage": "stage-figure",
+   "nodeOrder": 3
+  },
+  {
+   "collectionId": 2,
+   "command": "",
+   "createdAt": "2026-12-21T09:36:47.845Z",
+   "id": 15,
+   "notes": "",
+   "rating": 3,
+   "scenario": "从论文 PDF 里抠图、图矢量化",
+   "source": "GitHub · tanzhouhu",
+   "status": "待评估",
+   "summary": "把 PDF 中的图提取并矢量化，便于复用与再编辑。",
+   "tags": [
+    "绘图",
+    "PDF",
+    "矢量"
+   ],
+   "title": "pdf-figure-vector",
+   "type": "GitHub 仓库",
+   "url": "https://github.com/tanzhouhu/pdf-figure-vector",
+   "icon": "data:image/jpeg;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.845Z",
+   "stage": "stage-figure",
+   "nodeOrder": 4
+  },
+  {
+   "collectionId": 2,
+   "command": "",
+   "createdAt": "2026-12-21T09:36:47.833Z",
+   "id": 14,
+   "notes": "",
+   "rating": 3,
+   "scenario": "论文各章节写作与打磨",
+   "source": "GitHub · zsyggg",
+   "status": "待评估",
+   "summary": "论文写作工艺类 Skill 集合，覆盖成文各环节的打磨技巧。",
+   "tags": [
+    "写作",
+    "Skill集"
+   ],
+   "title": "paper-craft-skills",
+   "type": "Skill",
+   "url": "https://github.com/zsyggg/paper-craft-skills",
+   "icon": "data:image/jpeg;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.833Z",
+   "stage": "stage-writing",
+   "nodeOrder": 3
+  },
+  {
+   "collectionId": 2,
+   "command": "",
+   "createdAt": "2026-12-21T09:36:47.820Z",
+   "id": 13,
+   "notes": "Ducktor 的上游技能库与科研手册来源。",
+   "rating": 5,
+   "scenario": "选题评估、文献调研、投稿前自审",
+   "source": "GitHub · HKUSTDial",
+   "status": "待评估",
+   "summary": "港科大（广州）数据智能与分析实验室的导师技能库：文献综述、Idea 评估、投稿前审稿等结构化科研认知。",
+   "tags": [
+    "科研方法",
+    "导师",
+    "审稿"
+   ],
+   "title": "Supervisor-Skills",
+   "type": "Skill",
+   "url": "https://github.com/HKUSTDial/Supervisor-Skills",
+   "icon": "data:image/png;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.820Z",
+   "stage": "stage-survey",
+   "nodeOrder": 1
+  },
+  {
+   "collectionId": 2,
+   "command": "/duck on",
+   "createdAt": "2026-12-21T09:36:47.808Z",
+   "id": 12,
+   "notes": "命令：/duck-outline /duck-write /duck-review /duck-why /duck-learn；决策与原则沉淀到项目 .duck/ 目录。早期测试阶段。",
+   "rating": 5,
+   "scenario": "推进课题时做判断校准、写论文与模拟审稿",
+   "source": "GitHub · HKUSTDial",
+   "status": "待评估",
+   "summary": "Vibe Research 的方法论与认知闭环插件：伴随式导师指引、证据护栏、决策溯源与阶段复盘，补全 Supervisor-Skills 缺失的实时指导。",
+   "tags": [
+    "科研方法",
+    "导师",
+    "审稿",
+    "复盘"
+   ],
+   "title": "Ducktor",
+   "type": "Skill",
+   "url": "https://github.com/HKUSTDial/Ducktor",
+   "icon": "data:image/png;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.808Z",
+   "stage": "stage-design",
+   "nodeOrder": 2
+  },
+  {
+   "collectionId": 2,
+   "command": "",
+   "createdAt": "2026-12-21T09:36:47.796Z",
+   "id": 11,
+   "notes": "",
+   "rating": 4,
+   "scenario": "写论文前通读、卡壳时查规范",
+   "source": "GitHub · zlab-princeton-internal",
+   "status": "待评估",
+   "summary": "普林斯顿 ZLab 的学术写作指南，系统讲论文结构与表达规范。",
+   "tags": [
+    "写作",
+    "指南",
+    "规范"
+   ],
+   "title": "writing-guide（Princeton ZLab）",
+   "type": "GitHub 仓库",
+   "url": "https://github.com/zlab-princeton-internal/writing-guide",
+   "icon": "data:image/png;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.796Z",
+   "stage": "stage-writing",
+   "nodeOrder": 4
+  },
+  {
+   "collectionId": 2,
+   "command": "",
+   "createdAt": "2026-12-21T09:36:47.783Z",
+   "id": 10,
+   "notes": "",
+   "rating": 4,
+   "scenario": "实验图、结果图绘制",
+   "source": "GitHub · ChenLiu-1996",
+   "status": "待评估",
+   "summary": "面向论文的绘图代码与样式参考，作图时可直接借鉴配色与版式。",
+   "tags": [
+    "绘图",
+    "matplotlib",
+    "论文图"
+   ],
+   "title": "figures4papers",
+   "type": "GitHub 仓库",
+   "url": "https://github.com/ChenLiu-1996/figures4papers",
+   "icon": "data:image/jpeg;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.783Z",
+   "stage": "stage-figure",
+   "nodeOrder": 5
+  },
+  {
+   "collectionId": 2,
+   "command": "",
+   "createdAt": "2026-12-21T09:36:47.771Z",
+   "id": 9,
+   "notes": "",
+   "rating": 3,
+   "scenario": "画方法图、架构图",
+   "source": "GitHub · xzx34",
+   "status": "待评估",
+   "summary": "论文绘图工具，辅助生成与调整学术论文配图。",
+   "tags": [
+    "绘图",
+    "论文图"
+   ],
+   "title": "PaperDraw",
+   "type": "GitHub 仓库",
+   "url": "https://github.com/xzx34/PaperDraw",
+   "icon": "data:image/jpeg;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.771Z",
+   "stage": "stage-figure",
+   "nodeOrder": 6
+  },
+  {
+   "collectionId": 2,
+   "command": "",
+   "createdAt": "2026-12-21T09:36:47.757Z",
+   "id": 8,
+   "notes": "",
+   "rating": 3,
+   "scenario": "改引言与结论、投稿前自查语气",
+   "source": "GitHub · Kiterlin",
+   "status": "待评估",
+   "summary": "反防御性写作：削减论文里过度设防、层层限定与自我削弱的表达，让主张更直接。",
+   "tags": [
+    "写作",
+    "润色",
+    "表达"
+   ],
+   "title": "anti-defensive-writing",
+   "type": "Skill",
+   "url": "https://github.com/Kiterlin/anti-defensive-writing",
+   "icon": "data:image/jpeg;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.757Z",
+   "stage": "stage-polish",
+   "nodeOrder": 1
+  },
+  {
+   "collectionId": 2,
+   "command": "git clone https://github.com/xiaofenggan01/aigc-reduce.git ~/.claude/skills/aigc-reduce",
+   "createdAt": "2026-12-21T09:36:47.737Z",
+   "id": 7,
+   "notes": "兼容 Claude Code 与 Codex；中文轨针对知网/万方等检测器，另有英文轨。",
+   "rating": 4,
+   "scenario": "论文定稿前降 AIGC 率、去 AI 味",
+   "source": "GitHub · xiaofenggan01",
+   "status": "待评估",
+   "summary": "降低学术论文 AIGC 检测率的 Skill，三轮协议：去 AI 痕迹、注入书面学术特征、自检审计，保学术语体为硬底线。",
+   "tags": [
+    "写作",
+    "降AIGC",
+    "润色"
+   ],
+   "title": "aigc-reduce",
+   "type": "Skill",
+   "url": "https://github.com/xiaofenggan01/aigc-reduce",
+   "icon": "data:image/jpeg;base64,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",
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "updatedAt": "2026-12-21T09:36:47.737Z",
+   "stage": "stage-polish",
+   "nodeOrder": 2
+  },
+  {
+   "id": 22,
+   "title": "论文摘要润色提示词",
+   "type": "提示词",
+   "url": "",
+   "collectionId": 2,
+   "source": "",
+   "status": "待评估",
+   "rating": 4,
+   "summary": "按目标期刊语气润色中文摘要，保留原意与关键数字",
+   "scenario": "摘要定稿前精修表达",
+   "tags": [
+    "写作",
+    "提示词",
+    "摘要"
+   ],
+   "command": "",
+   "notes": "",
+   "shareCode": "",
+   "prompt": "你是一位资深学术写作编辑。请在保留原意、所有数字与结论不变的前提下，润色下面的论文摘要：\n\n1. 语气客观、简洁，避免形容词堆砌；\n2. 首句点明研究问题，次句给出方法，第三句报告主要结果；\n3. 不要新增原文没有的事实或引用；\n4. 输出仅返回润色后的摘要。\n\n摘要原文：\n〈在此粘贴摘要〉",
+   "icon": "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20width%3D%2264%22%20height%3D%2264%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20rx%3D%225%22%20fill%3D%22%23f3ece0%22%2F%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%238a6d3b%22%20stroke-width%3D%221.8%22%20stroke-linejoin%3D%22round%22%20d%3D%22M12%202.5l2.3%206.2%206.2%202.3-6.2%202.3L12%2019.5l-2.3-6.2L3.5%2011l6.2-2.3z%22%2F%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%224.5%22%20r%3D%221.3%22%20fill%3D%22%23b07d2b%22%2F%3E%3C%2Fsvg%3E",
+   "stars": null,
+   "starsAt": null,
+   "skillName": "",
+   "metaAt": null,
+   "stage": "stage-writing",
+   "nodeOrder": 5,
+   "pinned": false,
+   "useCount": 0,
+   "lastUsedAt": null,
+   "createdAt": "2026-12-22T00:00:00.000Z",
+   "updatedAt": "2026-12-22T00:00:00.000Z"
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": 13,
+   "to": 12,
+   "kind": "flow",
+   "label": "选题后推进"
+  },
+  {
+   "id": "e2",
+   "from": 12,
+   "to": 17,
+   "kind": "combine",
+   "label": "方法论配合"
+  },
+  {
+   "id": "e3",
+   "from": 17,
+   "to": 21,
+   "kind": "flow",
+   "label": "研究成稿"
+  },
+  {
+   "id": "e4",
+   "from": 11,
+   "to": 21,
+   "kind": "reference",
+   "label": "写作规范"
+  },
+  {
+   "id": "e5",
+   "from": 21,
+   "to": 14,
+   "kind": "replace",
+   "label": "二选一起草"
+  },
+  {
+   "id": "e6",
+   "from": 21,
+   "to": 20,
+   "kind": "replace",
+   "label": "二选一润色"
+  },
+  {
+   "id": "e7",
+   "from": 14,
+   "to": 7,
+   "kind": "flow",
+   "label": "成稿去 AI 味"
+  },
+  {
+   "id": "e8",
+   "from": 21,
+   "to": 8,
+   "kind": "flow",
+   "label": "初稿强主张"
+  },
+  {
+   "id": "e9",
+   "from": 8,
+   "to": 7,
+   "kind": "combine",
+   "label": "定稿打磨"
+  },
+  {
+   "id": "e10",
+   "from": 18,
+   "to": 9,
+   "kind": "reference",
+   "label": "找版式灵感"
+  },
+  {
+   "id": "e11",
+   "from": 18,
+   "to": 16,
+   "kind": "reference",
+   "label": "找示意图灵感"
+  },
+  {
+   "id": "e12",
+   "from": 9,
+   "to": 16,
+   "kind": "replace",
+   "label": "二选一画图"
+  },
+  {
+   "id": "e13",
+   "from": 10,
+   "to": 19,
+   "kind": "flow",
+   "label": "成图后精修"
+  },
+  {
+   "id": "e14",
+   "from": 9,
+   "to": 19,
+   "kind": "flow",
+   "label": "成图后精修"
+  },
+  {
+   "id": "e15",
+   "from": 16,
+   "to": 19,
+   "kind": "flow",
+   "label": "示意图精修"
+  },
+  {
+   "id": "e16",
+   "from": 15,
+   "to": 19,
+   "kind": "combine",
+   "label": "矢量图再编辑"
+  },
+  {
+   "id": "e17",
+   "from": 10,
+   "to": 9,
+   "kind": "replace",
+   "label": "二选一作图"
+  },
+  {
+   "id": "e18",
+   "from": 13,
+   "to": 17,
+   "kind": "combine",
+   "label": "导师技能配合"
+  },
+  {
+   "id": "e19",
+   "from": 12,
+   "to": 21,
+   "kind": "flow",
+   "label": "复盘后成文"
+  },
+  {
+   "id": "e20",
+   "from": 11,
+   "to": 14,
+   "kind": "reference",
+   "label": "规范参考"
+  }
+ ]
+}
