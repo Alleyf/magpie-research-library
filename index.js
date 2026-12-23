@@ -8,6 +8,8 @@ import {
   createCollection, renameCollection, deleteCollection, moveCollection,
   fetchIcon, refreshIcons, libraryStats,
   enrichResource, enrichAll, builtinIcon,
+  buildAgentPrompt,
+  pendingEnrichResources, markPendingEnrich,
   listGraph, addEdge, removeEdge, setStage,
   createStage, renameStage, deleteStage, moveStage,
 } from "./lib.js";
@@ -54,15 +56,15 @@ export const ResearchLibraryTools = async () => ({
 
     add: tool({
       description:
-        "把链接或分享文本加入科研资源库（Add to research library）。用户分享 GitHub 仓库、Skill、提示词、推特帖子、网页，或粘贴抖音/小红书/B站/微信公众号/知乎的分享口令文本并说「收藏/入库/加到资源库」时用：分享文本放 text 参数（原文整段），会自动解析标题、作者、口令、链接与环节并去重；没有链接的抖音口令不会编造 URL。入库后自动补全元数据：GitHub 仓库抓 star 数、Skill 仓库读 SKILL.md 的 name/description、抓图标（失败回退内置品牌图标）。summary/scenario/tags 请根据真实内容填写，不要编造。",
+        "把链接或分享文本加入科研资源库（Add to research library）。用户分享 GitHub 仓库、Skill、提示词、推特帖子、网页，或粘贴抖音/小红书/B站/微信公众号/知乎的分享口令文本并说「收藏/入库/加到资源库」时用：分享文本放 text 参数（原文整段），会自动解析标题、作者、口令、链接与环节并去重；没有链接的抖音口令不会编造 URL。**只给 GitHub 仓库地址即可，不必提供内容**：入库后自动抓取仓库 description、topics（转为标签）、语言、star 数与 README 摘要，并据此填写用途（summary）与标签；Skill 仓库额外读 SKILL.md 的 name/description（支持子目录）。summary/scenario/tags 若你已了解真实内容可自行填写，否则留空由抓取补全，不要编造。",
       args: {
-        url: tool.schema.string().optional().describe("资源链接（GitHub / X / 抖音 / 小红书 / B站 / 任意网址，可带分享参数）；与 text 至少给一个"),
+        url: tool.schema.string().optional().describe("资源链接（GitHub / X / 抖音 / 小红书 / B站 / 任意网址，可带分享参数）；与 text 至少给一个。GitHub 仓库只给地址即可，内容会自动抓取"),
         text: tool.schema.string().optional().describe("分享文本原文，如抖音「…【标题】长按复制打开抖音…口令」、小红书/B站分享文案；自动解析标题/口令/链接"),
         title: tool.schema.string().optional().describe("标题；省略时从链接推导"),
-        summary: tool.schema.string().optional().describe("一句话用途"),
+        summary: tool.schema.string().optional().describe("一句话用途；GitHub 仓库省略时会自动用仓库描述/README 摘要填充"),
         scenario: tool.schema.string().optional().describe("使用场景，如「写摘要与引言」"),
         prompt: tool.schema.string().optional().describe("提示词正文（类型=提示词时填写，方便在库里一键复制）"),
-        tags: tool.schema.array(tool.schema.string()).optional().describe("标签，如 [\"写作\",\"Skill\"]"),
+        tags: tool.schema.array(tool.schema.string()).optional().describe("标签，如 [\"写作\",\"Skill\"]；GitHub 仓库省略时会自动用仓库 topics 填充"),
         collection: tool.schema.string().optional().describe("集合名；不存在会自动新建；省略进「待整理收件箱」（无则未分类）"),
         stage: tool.schema.string().optional().describe("科研环节（拓扑图泳道）：选题调研 / 方案设计 / 实验实现 / 数据绘图 / 论文写作 / 润色投稿；不存在会自动新建；省略时按标签推断"),
         type: tool.schema.string().optional().describe("类型：Skill / 提示词 / GitHub 仓库 / 推特 / 抖音 / 小红书 / B站 / 微信公众号 / 知乎 / 论文 / 笔记 / 其他；省略时推导"),
@@ -84,7 +86,7 @@ export const ResearchLibraryTools = async () => ({
         const stored = library.resources.find((r) => r.id === result.resource.id);
         let enriched = { changed: [] };
         if (stored) {
-          try { enriched = await enrichResource(stored, { timeoutMs: 8000 }); }
+          try { enriched = await enrichResource(stored, { timeoutMs: 10000 }); }
           catch { /* never blocks add */ }
           if (!stored.icon) {
             const bi = builtinIcon(stored.url, stored.type);
@@ -94,9 +96,57 @@ export const ResearchLibraryTools = async () => ({
         }
         result.enriched = enriched.changed;
         result.icon = enriched.changed.some((c) => c.indexOf("icon") === 0) ? "已获取" : "未抓到（已回退品牌图标）";
+        if (stored?.repoMeta) {
+          result.repo = {
+            fullName: stored.repoMeta.fullName,
+            description: stored.repoMeta.description || stored.repoMeta.readmeSummary || "",
+            topics: stored.repoMeta.topics || [],
+            language: stored.repoMeta.language || "",
+          };
+        }
         const where = saveState(library);
         const extra = result.createdCollection ? `已新建集合「${result.createdCollection}」。` : "";
         return JSON.stringify({ ...result, message: extra + note(where) }, null, 2);
+      },
+    }),
+
+    prompt: tool({
+      description:
+        "生成一段可直接给其他 agent 使用的科研资源库提示词（Build agent prompt from research library）。按科研环节分组，组内区分 Skill / 提示词 / 其他资源，每条含名称、用途、链接与 star 数，末尾附资源关系；提示词正文会内联。用户说「把资源库整理成提示词」「给 agent 一份清单」「生成给 codex/claude 的说明」时用。",
+      args: {
+        scope: tool.schema.enum(["all", "skills", "prompts", "collection", "stage"]).optional().describe("范围：all 全部、skills 仅 Skill、prompts 仅提示词、collection 按集合、stage 按科研环节"),
+        collection: tool.schema.string().optional().describe("collection 时的集合名"),
+        stage: tool.schema.string().optional().describe("stage 时的科研环节名，如「论文写作」"),
+        includePrompts: tool.schema.boolean().optional().describe("是否内联提示词正文，默认 true"),
+        includeRelations: tool.schema.boolean().optional().describe("是否包含资源关系，默认 true"),
+        includeUnused: tool.schema.boolean().optional().describe("是否包含已弃用资源，默认 false"),
+        intro: tool.schema.string().optional().describe("开头引导语；省略则用默认引导语"),
+        title: tool.schema.string().optional().describe("提示词标题，默认「科研资源库」"),
+      },
+      async execute(args) {
+        const { library } = loadState();
+        let ids = null;
+        if (args.scope === "collection" && args.collection) {
+          const col = (library.collections || []).find((c) => c.name === args.collection);
+          ids = col ? library.resources.filter((r) => r.collectionId === col.id).map((r) => r.id) : [];
+        } else if (args.scope === "stage" && args.stage) {
+          const st = (library.stages || []).find((s) => s.name === args.stage);
+          ids = st ? library.resources.filter((r) => r.stage === st.id).map((r) => r.id) : [];
+        } else if (args.scope === "skills") {
+          ids = library.resources.filter((r) => r.type === "Skill").map((r) => r.id);
+        } else if (args.scope === "prompts") {
+          ids = library.resources.filter((r) => r.type === "提示词").map((r) => r.id);
+        }
+        const text = buildAgentPrompt(library, {
+          ids: ids || undefined,
+          includePrompts: args.includePrompts !== false,
+          includeRelations: args.includeRelations !== false,
+          includeUnused: !!args.includeUnused,
+          intro: args.intro || undefined,
+          title: args.title || undefined,
+        });
+        if (!text) return JSON.stringify({ empty: true, message: "该范围内没有资源可生成提示词。" }, null, 2);
+        return JSON.stringify({ prompt: text, chars: text.length }, null, 2);
       },
     }),
 
@@ -149,16 +199,22 @@ export const ResearchLibraryTools = async () => ({
 
     enrich: tool({
       description:
-        "补全科研资源库里资源的元数据（Enrich research library resources）：GitHub 仓库抓 star 数、Skill 仓库读 SKILL.md 的 name/description 作为标题与用途、给缺图标的资源抓真实图标（失败回退内置品牌图标）。用户说「补全信息/更新 star 数/刷新图标/同步 Skill 描述」时用。默认只处理缺失项；force=true 时全部重抓（含已存在的标题/用途/star）。",
+        "补全科研资源库里资源的元数据（Enrich research library resources）：GitHub 仓库抓 star 数与仓库元信息（description、topics→标签、语言，仓库没写描述时用 README 摘要）、Skill 仓库读 SKILL.md 的 name/description 作为标题与用途、给缺图标的资源抓真实图标（失败回退内置品牌图标）。**页面沙箱无外网**（connect-src 'none'），页面里新增的 GitHub 资源会被标为「待补全」，本工具会连同这些待补全项一起处理。给 GitHub 仓库地址即可，内容自动抓取，不必手填。用户说「补全信息/更新 star 数/刷新图标/同步 Skill 描述」时用。默认只处理缺失项；force=true 时全部重抓（含已存在的标题/用途/star）。",
       args: {
-        ids: tool.schema.array(tool.schema.number().int()).optional().describe("只补全指定资源 id 列表；省略则处理全部"),
+        ids: tool.schema.array(tool.schema.number().int()).optional().describe("只补全指定资源 id 列表；省略则处理全部（含页面标记的待补全项）"),
         force: tool.schema.boolean().optional().describe("true 时连已有数据一起重抓，默认只补缺失"),
       },
       async execute(args) {
         const { library } = loadState();
-        const result = await enrichAll(library, { ids: args.ids, force: !!args.force, timeoutMs: 8000 });
+        const pending = pendingEnrichResources(library).map((r) => r.id);
+        const ids = args.ids || (pending.length ? pending : undefined);
+        const result = await enrichAll(library, { ids, force: !!args.force, timeoutMs: 10000 });
         const where = saveState(library);
-        return JSON.stringify({ ...result, message: note(where) }, null, 2);
+        return JSON.stringify({
+          ...result,
+          pendingBefore: pending.length,
+          message: (pending.length ? `已处理 ${pending.length} 条页面待补全项。` : "") + note(where),
+        }, null, 2);
       },
     }),
 

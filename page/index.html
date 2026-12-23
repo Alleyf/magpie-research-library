@@ -21,7 +21,8 @@
         <button id="mode-library" type="button">资源库</button>
         <button id="mode-topo" type="button">拓扑图</button>
       </div>
-      <button id="enrich-btn" type="button" class="ghost" title="批量补全所有资源的 star 数 / Skill 描述 / 真实图标">补全元信息</button>
+      <button id="enrich-btn" type="button" class="ghost" title="列出缺少 star / 仓库描述 / Skill 名称的资源，并给出交给 agent 的补全指令">补全元信息</button>
+      <button id="prompt-btn" type="button" class="ghost" title="把资源库整理成一段提示词，复制给任意 agent 使用">生成 Agent 提示词</button>
       <button id="batch-btn" type="button" class="ghost">多选</button>
       <button id="export-btn" type="button" class="ghost">导出</button>
       <button id="import-btn" type="button" class="ghost">导入</button>
@@ -154,12 +155,52 @@
           <label>标签（逗号分隔）<input id="add-tags" type="text" placeholder="写作, Skill"></label>
         </div>
         <div id="add-preview"></div>
-        <p class="hint">添加后即时显示内置品牌图标，并自动抓取 GitHub star 数与 Skill 名称/描述（无需 agent）；网络失败时保留内置图标与已填信息，可稍后编辑链接重新抓取。</p>
+        <p class="hint">添加后即时显示内置品牌图标。GitHub 仓库只给地址即可：star 数、仓库描述与 topics、SKILL.md 名称与描述由 <strong>agent 侧</strong>抓取（页面沙箱无外网），补齐后卡片上的「待补全」标记会消失。</p>
         <div class="row">
           <button id="add-preview-btn" type="button">解析预览</button>
           <button id="add-submit" type="button" class="primary">确认导入</button>
           <button id="add-cancel" type="button">取消</button>
           <span id="add-notice" class="notice"></span>
+        </div>
+      </section>
+
+      <section id="enrich-panel" class="panel" hidden>
+        <h2>待补全元信息</h2>
+        <p class="hint">插件页面运行在沙箱中（<code>connect-src 'none'</code>），无法访问 GitHub，因此 star 数、仓库描述与 topics、Skill 的 SKILL.md 名称与描述需要由 <strong>agent 侧</strong>抓取（agent 工具跑在插件宿主里，不受页面沙箱限制）。下面列出待补全项，并给出可复制的指令。</p>
+        <p id="enrich-count" class="hint"></p>
+        <ul id="enrich-list" class="enrich-list"></ul>
+        <label>交给 agent 的补全指令（可直接粘贴）
+          <textarea id="enrich-text" rows="8" spellcheck="false"></textarea>
+        </label>
+        <div class="row">
+          <button type="button" id="enrich-copy" class="primary">复制补全指令</button>
+          <button type="button" id="enrich-close">关闭</button>
+        </div>
+      </section>
+
+      <section id="prompt-panel" class="panel" hidden>
+        <h2>生成 Agent 提示词</h2>
+        <p class="hint">把资源库整理成一段可直接粘贴给 agent（Claude Code、Codex 等）的提示词：按科研环节分组，Skill 与提示词单独列出，附链接与 star 数。</p>
+        <div class="row">
+          <label class="radio"><input type="radio" name="prompt-scope" value="filtered" checked> 当前筛选结果</label>
+          <label class="radio"><input type="radio" name="prompt-scope" value="all"> 全部资源</label>
+          <label class="radio"><input type="radio" name="prompt-scope" value="skills"> 仅 Skill 资源</label>
+          <label class="radio"><input type="radio" name="prompt-scope" value="selected"> 仅选中项</label>
+        </div>
+        <div class="row">
+          <label class="radio"><input type="checkbox" id="prompt-include-prompts" checked> 包含提示词正文</label>
+          <label class="radio"><input type="checkbox" id="prompt-include-relations" checked> 包含资源关系</label>
+          <label class="radio"><input type="checkbox" id="prompt-include-unused"> 包含已弃用资源</label>
+        </div>
+        <label>开头说明（可选，替换默认引导语）
+          <input id="prompt-intro" type="text" placeholder="例如：写论文时请优先使用下列 Skill">
+        </label>
+        <textarea id="prompt-text" rows="18" spellcheck="false" aria-label="生成的提示词"></textarea>
+        <p id="prompt-stats" class="hint"></p>
+        <div class="row">
+          <button type="button" id="prompt-copy" class="primary">复制提示词</button>
+          <button type="button" id="prompt-refresh">重新生成</button>
+          <button type="button" id="prompt-close">关闭</button>
         </div>
       </section>
 

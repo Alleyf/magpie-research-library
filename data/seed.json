@@ -90,7 +90,38 @@
    "stage": "stage-writing",
    "nodeOrder": 1,
    "stars": 1880,
-   "starsAt": "2026-12-21T15:47:56.225Z"
+   "starsAt": "2026-12-21T15:47:56.225Z",
+   "repoMeta": {
+    "fullName": "gulucaptain/Best-Paper-Writing-Skill",
+    "description": "[Writing] Claude / Codex skill for drafting abstracts, introductions, methods and experiments in the style of CVPR/ICCV/NeurIPS best papers, distilled from 60 award-winning papers.",
+    "topics": [
+     "academic-writing",
+     "agent-skills",
+     "claude-skills",
+     "codex",
+     "cvpr",
+     "eccv",
+     "iccv",
+     "iclr"
+    ],
+    "language": "TeX",
+    "stars": 1912,
+    "defaultBranch": "main",
+    "homepage": "",
+    "updatedAt": "2026-12-23T02:21:07Z"
+   },
+   "skillName": "bestpaper-writing",
+   "metaAt": "2026-12-23T02:58:55.607Z",
+   "repoTopics": [
+    "academic-writing",
+    "agent-skills",
+    "claude-skills",
+    "codex",
+    "cvpr",
+    "eccv",
+    "iccv",
+    "iclr"
+   ]
   },
   {
    "collectionId": 2,
@@ -131,7 +162,6 @@
    "summary": "把 AI/matplotlib 画的科研图打磨到可投稿：画布上改标题图例曲线、多面板按毫米排版、导出前按期刊规范检查（字号下限、栏宽、dpi），脚本不动。",
    "tags": [
     "绘图",
-    "matplotlib",
     "投稿",
     "桌面应用"
    ],
@@ -144,7 +174,39 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.896Z",
    "stage": "stage-figure",
-   "nodeOrder": 1
+   "nodeOrder": 1,
+   "stars": 851,
+   "starsAt": "2026-12-23T02:58:56.265Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "Tavotto/Tavotto",
+    "description": "AI drew your research figure. Tavotto makes it publication-ready: edit matplotlib and AI-generated figures on a canvas, lay out multi-panel pages in mm, check journal rules before export. Scripts stay untouched.",
+    "topics": [
+     "academic-publishing",
+     "ai-tools",
+     "claude-code",
+     "codex",
+     "data-visualization",
+     "desktop-app",
+     "figure-editor",
+     "matplotlib"
+    ],
+    "language": "Python",
+    "stars": 851,
+    "defaultBranch": "main",
+    "homepage": "https://www.tavotto.com/",
+    "updatedAt": "2026-12-22T13:17:25Z"
+   },
+   "repoTopics": [
+    "academic-publishing",
+    "ai-tools",
+    "claude-code",
+    "codex",
+    "data-visualization",
+    "desktop-app",
+    "figure-editor",
+    "matplotlib"
+   ]
   },
   {
    "collectionId": 2,
@@ -171,7 +233,39 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.883Z",
    "stage": "stage-figure",
-   "nodeOrder": 2
+   "nodeOrder": 2,
+   "stars": 3168,
+   "starsAt": "2026-12-23T02:58:57.249Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "qwdwqfwq/topconf-paper-figure-gallery",
+    "description": "5,595 curated Figure 1 / teasers from ICLR, ICML, NeurIPS, CVPR, ACL, AAAI (2023-2027), with tier badges and FigureForge retrieval-augmented figure drafting",
+    "topics": [
+     "aaai",
+     "academic-writing",
+     "acl",
+     "awesome-list",
+     "computer-vision",
+     "cvpr",
+     "deep-learning",
+     "figure-gallery"
+    ],
+    "language": "Python",
+    "stars": 3168,
+    "defaultBranch": "main",
+    "homepage": "https://qwdwqfwq.github.io/topconf-paper-figure-gallery/",
+    "updatedAt": "2026-12-23T01:44:42Z"
+   },
+   "repoTopics": [
+    "aaai",
+    "academic-writing",
+    "acl",
+    "awesome-list",
+    "computer-vision",
+    "cvpr",
+    "deep-learning",
+    "figure-gallery"
+   ]
   },
   {
    "collectionId": 2,
@@ -197,7 +291,41 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.870Z",
    "stage": "stage-design",
-   "nodeOrder": 1
+   "nodeOrder": 1,
+   "stars": 61519,
+   "starsAt": "2026-12-23T02:58:58.231Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "Imbad0202/academic-research-skills",
+    "description": "Academic Research Skills for Claude Code: research → write → review → revise → finalize",
+    "topics": [
+     "academic-pipeline",
+     "academic-writing",
+     "ai-research",
+     "claude",
+     "claude-code",
+     "literature-review",
+     "peer-review",
+     "prompt-engineering"
+    ],
+    "language": "Python",
+    "stars": 61519,
+    "defaultBranch": "main",
+    "homepage": "https://buymeacoffee.com/crucify020v",
+    "updatedAt": "2026-12-23T02:50:29Z"
+   },
+   "skillName": "academic-paper-reviewer",
+   "metaAt": "2026-12-23T02:59:03.354Z",
+   "repoTopics": [
+    "academic-pipeline",
+    "academic-writing",
+    "ai-research",
+    "claude",
+    "claude-code",
+    "literature-review",
+    "peer-review",
+    "prompt-engineering"
+   ]
   },
   {
    "collectionId": 2,
@@ -224,7 +352,22 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.857Z",
    "stage": "stage-figure",
-   "nodeOrder": 3
+   "nodeOrder": 3,
+   "stars": 593,
+   "starsAt": "2026-12-23T02:59:04.029Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "Sleepy-Avacado/FigGenie-paper-diagram-skill",
+    "description": "FigGenie — 无痛画顶会风格论文图. Painless top-conf-style paper figures: get a camera-ready diagram (SVG, PDF, editable PPTX).",
+    "topics": [],
+    "language": "Python",
+    "stars": 593,
+    "defaultBranch": "main",
+    "homepage": "",
+    "updatedAt": "2026-12-23T01:59:59Z"
+   },
+   "skillName": "figgenie-paper-diagram",
+   "metaAt": "2026-12-23T02:59:10.666Z"
   },
   {
    "collectionId": 2,
@@ -251,7 +394,20 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.845Z",
    "stage": "stage-figure",
-   "nodeOrder": 4
+   "nodeOrder": 4,
+   "stars": 159,
+   "starsAt": "2026-12-23T02:59:11.290Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "tanzhouhu/pdf-figure-vector",
+    "description": "Convert academic PDF figures into self-contained vector SVG and editable PPTX with pixel-level comparison and live preview.",
+    "topics": [],
+    "language": "Python",
+    "stars": 159,
+    "defaultBranch": "main",
+    "homepage": "",
+    "updatedAt": "2026-12-22T08:53:30Z"
+   }
   },
   {
    "collectionId": 2,
@@ -277,7 +433,41 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.833Z",
    "stage": "stage-writing",
-   "nodeOrder": 3
+   "nodeOrder": 3,
+   "stars": 1894,
+   "starsAt": "2026-12-23T02:59:12.245Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "zsyggg/paper-craft-skills",
+    "description": "Claude Code skills for academic papers: deep analysis, comics, summaries | 论文工艺：深度解读、漫画生成、速览总结",
+    "topics": [
+     "academic",
+     "ai-tools",
+     "arxiv",
+     "claude-code",
+     "paper-reading",
+     "pdf-analysis",
+     "research",
+     "skills"
+    ],
+    "language": "Python",
+    "stars": 1894,
+    "defaultBranch": "main",
+    "homepage": "",
+    "updatedAt": "2026-12-23T02:46:43Z"
+   },
+   "skillName": "paper-analyzer",
+   "metaAt": "2026-12-23T02:59:30.816Z",
+   "repoTopics": [
+    "academic",
+    "ai-tools",
+    "arxiv",
+    "claude-code",
+    "paper-reading",
+    "pdf-analysis",
+    "research",
+    "skills"
+   ]
   },
   {
    "collectionId": 2,
@@ -304,7 +494,41 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.820Z",
    "stage": "stage-survey",
-   "nodeOrder": 1
+   "nodeOrder": 1,
+   "stars": 15414,
+   "starsAt": "2026-12-23T02:59:31.499Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "HKUSTDial/Supervisor-Skills",
+    "description": "将博导十年科研经验炼化为可直接调用的 AI 技能。从 Idea 构思到论文投稿，你的 AI 科研副导师。",
+    "topics": [
+     "ai-research",
+     "ai-researcher",
+     "awesome",
+     "awesome-list",
+     "phd-research",
+     "research-skills",
+     "skills",
+     "vibe-research"
+    ],
+    "language": "Python",
+    "stars": 15414,
+    "defaultBranch": "main",
+    "homepage": "",
+    "updatedAt": "2026-12-23T01:58:31Z"
+   },
+   "skillName": "drawio-reconstruction",
+   "metaAt": "2026-12-23T02:59:33.416Z",
+   "repoTopics": [
+    "ai-research",
+    "ai-researcher",
+    "awesome",
+    "awesome-list",
+    "phd-research",
+    "research-skills",
+    "skills",
+    "vibe-research"
+   ]
   },
   {
    "collectionId": 2,
@@ -332,7 +556,35 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.808Z",
    "stage": "stage-design",
-   "nodeOrder": 2
+   "nodeOrder": 2,
+   "stars": 250,
+   "starsAt": "2026-12-23T02:59:34.085Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "HKUSTDial/Ducktor",
+    "description": "补全你在vibe research 中缺失的知识闭环，希望你能和你的agent 一起进化",
+    "topics": [
+     "claude-code",
+     "claude-code-plugin",
+     "codex",
+     "graduate-students",
+     "research"
+    ],
+    "language": "JavaScript",
+    "stars": 250,
+    "defaultBranch": "main",
+    "homepage": "",
+    "updatedAt": "2026-12-22T23:58:52Z"
+   },
+   "skillName": "benchmark-paper-template",
+   "metaAt": "2026-12-23T02:59:36.013Z",
+   "repoTopics": [
+    "claude-code",
+    "claude-code-plugin",
+    "codex",
+    "graduate-students",
+    "research"
+   ]
   },
   {
    "collectionId": 2,
@@ -350,7 +602,7 @@
     "指南",
     "规范"
    ],
-   "title": "writing-guide（Princeton ZLab）",
+   "title": "writing-guide",
    "type": "GitHub 仓库",
    "url": "https://github.com/zlab-princeton-internal/writing-guide",
    "icon": "data:image/png;base64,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",
@@ -359,7 +611,20 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.796Z",
    "stage": "stage-writing",
-   "nodeOrder": 4
+   "nodeOrder": 4,
+   "stars": 3335,
+   "starsAt": "2026-12-23T02:59:36.690Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "zlab-princeton-internal/writing-guide",
+    "description": "Paper writing guide for Zhuang Liu Lab @ Princeton University",
+    "topics": [],
+    "language": "",
+    "stars": 3335,
+    "defaultBranch": "main",
+    "homepage": "",
+    "updatedAt": "2026-12-23T02:57:22Z"
+   }
   },
   {
    "collectionId": 2,
@@ -386,7 +651,39 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.783Z",
    "stage": "stage-figure",
-   "nodeOrder": 5
+   "nodeOrder": 5,
+   "stars": 13297,
+   "starsAt": "2026-12-23T02:59:37.674Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "ChenLiu-1996/figures4papers",
+    "description": "My Python scripts to make high-quality figures for publications in top AI conferences and journals.",
+    "topics": [
+     "acl",
+     "cvpr",
+     "eccv",
+     "emnlp",
+     "figures",
+     "iccv",
+     "iclr",
+     "icml"
+    ],
+    "language": "Python",
+    "stars": 13297,
+    "defaultBranch": "main",
+    "homepage": "https://chenliu-1996.github.io/",
+    "updatedAt": "2026-12-23T01:47:36Z"
+   },
+   "repoTopics": [
+    "acl",
+    "cvpr",
+    "eccv",
+    "emnlp",
+    "figures",
+    "iccv",
+    "iclr",
+    "icml"
+   ]
   },
   {
    "collectionId": 2,
@@ -412,7 +709,20 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.771Z",
    "stage": "stage-figure",
-   "nodeOrder": 6
+   "nodeOrder": 6,
+   "stars": 1095,
+   "starsAt": "2026-12-23T02:59:38.682Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "xzx34/PaperDraw",
+    "description": "PaperDraw is a harness for drawing the figures and tables of research papers, operated by agents such as Claude Code and Codex",
+    "topics": [],
+    "language": "Python",
+    "stars": 1095,
+    "defaultBranch": "main",
+    "homepage": "",
+    "updatedAt": "2026-12-23T02:57:57Z"
+   }
   },
   {
    "collectionId": 2,
@@ -439,7 +749,37 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.757Z",
    "stage": "stage-polish",
-   "nodeOrder": 1
+   "nodeOrder": 1,
+   "stars": 2773,
+   "starsAt": "2026-12-23T02:59:39.664Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "Kiterlin/anti-defensive-writing",
+    "description": "Codex skill for removing defensive writing and strengthening prose.",
+    "topics": [
+     "academic-writing",
+     "agent-skill",
+     "codex",
+     "codex-skill",
+     "editing",
+     "writing"
+    ],
+    "language": "PowerShell",
+    "stars": 2773,
+    "defaultBranch": "main",
+    "homepage": "",
+    "updatedAt": "2026-12-23T02:55:09Z"
+   },
+   "skillName": "anti-defensive-writing",
+   "metaAt": "2026-12-23T02:59:40.264Z",
+   "repoTopics": [
+    "academic-writing",
+    "agent-skill",
+    "codex",
+    "codex-skill",
+    "editing",
+    "writing"
+   ]
   },
   {
    "collectionId": 2,
@@ -466,7 +806,22 @@
    "lastUsedAt": null,
    "updatedAt": "2026-12-21T09:36:47.737Z",
    "stage": "stage-polish",
-   "nodeOrder": 2
+   "nodeOrder": 2,
+   "stars": 997,
+   "starsAt": "2026-12-23T02:59:40.927Z",
+   "starsSource": "github",
+   "repoMeta": {
+    "fullName": "xiaofenggan01/aigc-reduce",
+    "description": "降低学术论文 AIGC 查重率的 Claude Code Skill | A Claude Code skill for reducing AIGC detection rates in academic papers",
+    "topics": [],
+    "language": "Python",
+    "stars": 997,
+    "defaultBranch": "main",
+    "homepage": "",
+    "updatedAt": "2026-12-23T02:36:30Z"
+   },
+   "skillName": "aigc-reduce",
+   "metaAt": "2026-12-23T02:59:41.615Z"
   },
   {
    "id": 22,

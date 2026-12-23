@@ -144,6 +144,9 @@ export function normalize(lib) {
     skillName: r.skillName || "",
     metaAt: r.metaAt || null,
     prompt: r.prompt || "", // 提示词正文（类型=提示词）
+    repoMeta: r.repoMeta || null, // v0.6.0 GitHub 仓库元信息（description/topics/language）
+    repoTopics: Array.isArray(r.repoTopics) ? r.repoTopics : [], // 仓库自带 topics（作者原词，与用户标签分开）
+    pendingEnrich: !!r.pendingEnrich, // v0.6.0 页面沙箱无网络，等待 agent 侧补全
   }));
   const stages = Array.isArray(lib?.stages)
     ? lib.stages.map((s, i) => ({
@@ -495,6 +498,7 @@ function publicView(lib, r) {
     stars: r.stars == null ? null : r.stars, starsAt: r.starsAt || null,
     starsSource: r.starsSource || null,
     skillName: r.skillName || "", metaAt: r.metaAt || null,
+    repoTopics: Array.isArray(r.repoTopics) ? r.repoTopics : [],
     pinned: !!r.pinned, useCount: r.useCount || 0,
     lastUsedAt: r.lastUsedAt || null, createdAt: r.createdAt || null,
     updatedAt: r.updatedAt || null,
@@ -535,7 +539,8 @@ export function filterResources(lib, { query = "", collection = "", collectionId
     if (!pq.terms.length) return true;
     const hay = [r.title, r.summary, r.scenario, r.source, r.url, r.type, r.status, r.shareCode || "", r.notes || "",
       r.prompt || "", r.skillName || "",
-      collectionName(lib, r.collectionId), stageName(lib, r.stage), ...(r.tags || [])].join(" ").toLowerCase();
+      collectionName(lib, r.collectionId), stageName(lib, r.stage), ...(r.tags || []),
+      ...(r.repoTopics || [])].join(" ").toLowerCase();
     return pq.terms.every((t) => hay.includes(t));
   });
 }
@@ -1165,6 +1170,88 @@ export async function fetchGithubStars(url, fetchImpl = globalThis.fetch, timeou
   return o.stars;
 }
 
+// Strip markdown noise from a README body and take the first meaningful prose line.
+export function summarizeReadme(text, maxLen = 160) {
+  var s = String(text || "").replace(/\r/g, "");
+  // Drop fenced code blocks, html blocks, badges and images.
+  s = s.replace(/```[\s\S]*?```/g, " ").replace(/<[^>]+>/g, " ");
+  var lines = s.split("\n");
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var ln = lines[i].trim();
+    if (!ln) continue;
+    if (/^#{1,6}\s/.test(ln)) continue;            // headings
+    if (/^[-*_=]{3,}$/.test(ln)) continue;          // rules
+    if (/^!\[/.test(ln)) continue;                  // images
+    if (/^\[!\[[^\]]*\]\([^)]*\)/.test(ln)) continue; // badges
+    if (/^\[.*\]\(.*\)\s*$/.test(ln)) continue;     // link-only lines
+    if (/^[-*+]\s/.test(ln) || /^\d+\.\s/.test(ln)) {
+      ln = ln.replace(/^([-*+]|\d+\.)\s+/, "");
+    }
+    ln = ln.replace(/[*_`>#]/g, "").replace(/\s+/g, " ").trim();
+    if (ln.length < 12) continue;
+    out.push(ln);
+    if (out.join(" ").length >= maxLen) break;
+  }
+  var res = out.join(" ");
+  if (res.length > maxLen) res = res.slice(0, maxLen).replace(/\s+\S*$/, "") + "…";
+  return res;
+}
+
+// Fetch repository metadata from the GitHub API: description, topics, language,
+// default branch and (optionally) a README summary. Used to fill a resource from
+// nothing but a repository URL. Resolves to null when unavailable.
+export async function fetchGithubRepoMeta(url, fetchImpl = globalThis.fetch, timeoutMs = 10000) {
+  var pr = parseOwnerRepo(url);
+  if (!pr) return null;
+  try {
+    var res = await fetchWithTimeout("https://api.github.com/repos/" + pr.owner + "/" + pr.repo,
+      fetchImpl, timeoutMs, { headers: { "accept": "application/vnd.github+json", "user-agent": "magpie-research-library" } });
+    if (!res || !res.ok) return null;
+    var j = await res.json();
+    if (!j || typeof j !== "object" || !j.full_name) return null;
+    var meta = {
+      fullName: j.full_name,
+      description: (j.description || "").trim(),
+      topics: Array.isArray(j.topics) ? j.topics.slice(0, 8) : [],
+      language: j.language || "",
+      stars: typeof j.stargazers_count === "number" ? j.stargazers_count : null,
+      defaultBranch: j.default_branch || "main",
+      homepage: j.homepage || "",
+      updatedAt: j.updated_at || "",
+    };
+    // README summary is a second call; only when the repo has no description.
+    if (!meta.description) {
+      var rd = await fetchReadmeSummary(pr, meta.defaultBranch, fetchImpl, timeoutMs);
+      if (rd) meta.readmeSummary = rd;
+    }
+    return meta;
+  } catch (e) { return null; }
+}
+
+// Read README.md from a repo and summarise it.
+export async function fetchReadmeSummary(pr, branch, fetchImpl = globalThis.fetch, timeoutMs = 10000) {
+  var branches = [branch || "main", "master", "main"];
+  var seen = {};
+  for (var b = 0; b < branches.length; b++) {
+    var br = branches[b];
+    if (seen[br]) continue;
+    seen[br] = 1;
+    var names = ["README.md", "readme.md", "Readme.md"];
+    for (var n = 0; n < names.length; n++) {
+      var raw = "https://raw.githubusercontent.com/" + pr.owner + "/" + pr.repo + "/" + br + "/" + names[n];
+      try {
+        var res = await fetchWithTimeout(raw, fetchImpl, timeoutMs, { headers: { "user-agent": "magpie-research-library" } });
+        if (!res || !res.ok) continue;
+        var txt = await res.text();
+        var sum = summarizeReadme(txt);
+        if (sum) return sum;
+      } catch (e) { /* try next */ }
+    }
+  }
+  return "";
+}
+
 // Parse YAML frontmatter name/description from a SKILL.md body.
 export function parseSkillMeta(text) {
   var s = String(text || "");
@@ -1214,7 +1301,7 @@ export async function fetchSkillMeta(url, fetchImpl = globalThis.fetch, timeoutM
       var res = await fetchWithTimeout(raw, fetchImpl, timeoutMs, { headers: { "user-agent": "magpie-research-library" } });
       if (!res || !res.ok) continue;
       var meta = parseSkillMeta(await res.text());
-      if (meta) return meta;
+      if (meta) return { ...meta, path: "SKILL.md" };
     } catch (e) { /* try next branch */ }
   }
   // 2) fallback: find SKILL.md in subdirectories via trees API
@@ -1226,7 +1313,7 @@ export async function fetchSkillMeta(url, fetchImpl = globalThis.fetch, timeoutM
       var subRes = await fetchWithTimeout(sub, fetchImpl, timeoutMs, { headers: { "user-agent": "magpie-research-library" } });
       if (!subRes || !subRes.ok) continue;
       var subMeta = parseSkillMeta(await subRes.text());
-      if (subMeta) return subMeta;
+      if (subMeta) return { ...subMeta, path: paths[i] };
     } catch (e) { /* try next path */ }
   }
   return null;
@@ -1254,14 +1341,50 @@ export async function enrichResource(r, opts = {}) {
     try { so = await fetchStarsResult(r.url, fetchImpl, timeoutMs); } catch (e) { /* ignore */ }
     if (so.stars != null) { r.stars = so.stars; r.starsAt = new Date().toISOString(); r.starsSource = so.source || "github"; changed.push("stars" + (so.source === "shields" ? "(approx)" : "")); }
   }
+  // Repository metadata (description / topics / language / README summary):
+  // lets a bare GitHub URL become a described, tagged resource without the user
+  // supplying any content.
+  var isRepo = !!parseOwnerRepo(r.url);
+  if (isRepo && (force || !r.summary || !r.repoMeta)) {
+    var rm = null;
+    try { rm = await fetchGithubRepoMeta(r.url, fetchImpl, Math.max(timeoutMs, 10000)); } catch (e) { /* ignore */ }
+    if (rm) {
+      r.repoMeta = rm;
+      changed.push("repoMeta");
+      var desc = rm.description || rm.readmeSummary || "";
+      if (desc && (force || !r.summary)) { r.summary = desc.slice(0, 200); changed.push("summary(repo)"); }
+      if (rm.topics && rm.topics.length) {
+        // Repository topics are the author's own English keywords — keep them
+        // separate from the user's own Chinese categorisation tags, but make
+        // them searchable.
+        r.repoTopics = rm.topics.slice(0, 10);
+        changed.push("repoTopics(" + r.repoTopics.length + ")");
+      }
+      if (!r.source && rm.fullName) r.source = "GitHub · " + rm.fullName.split("/")[0];
+    }
+  }
   if ((r.type === "Skill" || /skill/i.test(r.url || "")) && (force || !r.skillName)) {
     var meta = null;
+    var metaPath = "";
+    var skillCount = 0;
     try { meta = await fetchSkillMeta(r.url, fetchImpl, timeoutMs); } catch (e) { /* ignore */ }
+    if (meta && meta.path) metaPath = meta.path;
     if (meta) {
       var derivedTitle = deriveFromUrl(r.url).title;
-      if (meta.name && (force || !r.title || r.title === derivedTitle)) { r.title = meta.name; changed.push("title(skill)"); }
+      // A repo may bundle several skills. Only rename the entry when the repo
+      // holds a single skill (its SKILL.md sits at the root); for a bundle the
+      // title should stay the repo name and skillName records one skill.
+      try {
+        var allPaths = await findSkillMdPaths(r.url, fetchImpl, timeoutMs);
+        skillCount = allPaths.length;
+      } catch (e) { /* ignore */ }
+      var isBundle = skillCount > 1;
+      if (meta.name && !isBundle && (force || !r.title || r.title === derivedTitle)) {
+        r.title = meta.name; changed.push("title(skill)");
+      }
       if (meta.description && (force || !r.summary)) { r.summary = meta.description; changed.push("summary(skill)"); }
       if (meta.name) { r.skillName = meta.name; changed.push("skillName"); }
+      if (isBundle) r.skillBundle = true;
       r.metaAt = new Date().toISOString();
     }
   }
@@ -1278,13 +1401,159 @@ export async function enrichAll(lib, opts = {}) {
   for (var i = 0; i < list.length; i++) {
     var r = list[i];
     var isSkill = r.type === "Skill" || /skill/i.test(r.url || "");
-    var needs = force || !r.icon || (parseOwnerRepo(r.url) && r.stars == null) || (isSkill && !r.skillName);
+    var needs = force || r.pendingEnrich || !r.icon || (parseOwnerRepo(r.url) && r.stars == null) || (isSkill && !r.skillName);
     if (!needs) { result.skipped++; continue; }
     var out = await enrichResource(r, { fetchImpl: fetchImpl, force: force, timeoutMs: opts.timeoutMs });
     if (out.changed.length) { result.enriched++; result.details.push(out); }
     else result.failed++;
+    // Clear the pending flag once the agent side has had its chance.
+    if (r.pendingEnrich) r.pendingEnrich = false;
   }
   return result;
+}
+
+// Resources the page could not fetch on its own (page sandbox has
+// connect-src 'none'). The page marks them; the agent side fills them in.
+export function pendingEnrichResources(lib) {
+  return (lib.resources || []).filter((r) => r.pendingEnrich);
+}
+
+// Mark a resource as waiting for agent-side enrichment (page action).
+export function markPendingEnrich(lib, ids) {
+  const set = new Set(ids || []);
+  let n = 0;
+  for (const r of lib.resources || []) {
+    if (set.has(r.id) && !r.pendingEnrich) { r.pendingEnrich = true; n++; }
+  }
+  return n;
+}
+
+// --- Agent prompt builder ----------------------------------------------------
+// Produce a ready-to-paste prompt describing the library to an agent.
+// Grouped by research stage (workflow position) and, inside a stage, by type.
+// Skill resources are listed explicitly with their name/description/stars so the
+// agent can pick one; prompt resources carry their body inline.
+export function buildAgentPrompt(lib, opts = {}) {
+  const scope = opts.scope || "all";         // all | filtered | selected
+  const includePrompts = opts.includePrompts !== false;
+  const includeUnused = opts.includeUnused !== false;
+  const onlyTypes = Array.isArray(opts.types) && opts.types.length ? new Set(opts.types) : null;
+  const ids = Array.isArray(opts.ids) ? new Set(opts.ids) : null;
+  const title = opts.title || "科研资源库";
+  const intro = opts.intro || "以下是我的科研资源库清单。请在需要时优先选用其中的 Skill / 提示词，并说明你用了哪一项。";
+
+  let list = (lib.resources || []).slice();
+  if (ids) list = list.filter((r) => ids.has(r.id));
+  if (onlyTypes) list = list.filter((r) => onlyTypes.has(r.type));
+  if (!includeUnused) list = list.filter((r) => r.status !== "已弃用");
+  list = sortResources(list, opts.sort || "recent");
+
+  if (!list.length) return "";
+
+  const lines = [];
+  lines.push(`# ${title}`);
+  lines.push("");
+  lines.push(intro);
+  lines.push("");
+
+  // Group by stage, preserving the user's stage order.
+  const stages = lib.stages || [];
+  const stageOrder = stages.map((s) => s.id);
+  const groups = new Map();
+  for (const r of list) {
+    const key = r.stage || "__none__";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+  const orderedKeys = [...stageOrder.filter((id) => groups.has(id)),
+    ...[...groups.keys()].filter((k) => k !== "__none__" && !stageOrder.includes(k)),
+    ...(groups.has("__none__") ? ["__none__"] : [])];
+
+  const typeLabels = { "Skill": "Skill 技能", "提示词": "提示词", "GitHub 仓库": "GitHub 仓库" };
+
+  for (const key of orderedKeys) {
+    const items = groups.get(key) || [];
+    if (!items.length) continue;
+    const label = key === "__none__" ? "未归类" : stageName(lib, key);
+    lines.push(`## ${label}（${items.length} 项）`);
+    lines.push("");
+
+    // Split into skills / prompts / other so the agent can scan by capability.
+    const skills = items.filter((r) => r.type === "Skill");
+    const promptItems = includePrompts ? items.filter((r) => r.type === "提示词") : [];
+    const others = items.filter((r) => r.type !== "Skill" && r.type !== "提示词");
+
+    if (skills.length) {
+      lines.push("### 可用 Skill");
+      lines.push("");
+      for (const r of skills) {
+        // A repo may bundle several skills: show the repo name, and the
+        // concrete skill name when the repo ships more than one.
+        const label = (r.skillName && r.skillName !== r.title)
+          ? `${r.title}（内含 skill：${r.skillName}）`
+          : (r.skillName || r.title);
+        lines.push(`- **${label}**${r.stars != null ? `（★ ${r.stars}）` : ""}${r.url ? ` — ${r.url}` : ""}`);
+        const bits = [];
+        if (r.summary) bits.push(r.summary);
+        if (r.scenario) bits.push(`场景：${r.scenario}`);
+        if ((r.tags || []).length) bits.push(`标签：${(r.tags || []).join("、")}`);
+        if (bits.length) lines.push(`  - ${bits.join("；")}`);
+      }
+      lines.push("");
+    }
+
+    if (promptItems.length) {
+      lines.push("### 可用提示词");
+      lines.push("");
+      for (const r of promptItems) {
+        lines.push(`- **${r.title}**${r.url ? ` — ${r.url}` : ""}`);
+        if (r.summary) lines.push(`  - 用途：${r.summary}`);
+        if (r.prompt) {
+          const body = String(r.prompt).trim();
+          lines.push("  - 内容：");
+          lines.push("    ```");
+          body.split("\n").forEach((l) => lines.push("    " + l));
+          lines.push("    ```");
+        }
+      }
+      lines.push("");
+    }
+
+    if (others.length) {
+      lines.push("### 其他资源");
+      lines.push("");
+      for (const r of others) {
+        const meta = [];
+        if (r.stars != null) meta.push(`★ ${r.stars}`);
+        if (r.status) meta.push(r.status);
+        if ((r.tags || []).length) meta.push((r.tags || []).join("、"));
+        lines.push(`- **${r.title}**（${typeLabels[r.type] || r.type}${meta.length ? " · " + meta.join(" · ") : ""}）${r.url ? ` — ${r.url}` : ""}`);
+        if (r.summary) lines.push(`  - ${r.summary}`);
+      }
+      lines.push("");
+    }
+  }
+
+  // Relations between resources carry real workflow meaning — surface them.
+  const edges = (lib.edges || []).filter((e) => ids
+    ? (ids.has(e.from) && ids.has(e.to))
+    : list.some((r) => r.id === e.from) && list.some((r) => r.id === e.to));
+  if (edges.length) {
+    lines.push("## 资源关系");
+    lines.push("");
+    const titleOf = (id) => {
+      const r = (lib.resources || []).find((x) => x.id === id);
+      return r ? (r.skillName || r.title) : `#${id}`;
+    };
+    for (const e of edges) {
+      lines.push(`- ${titleOf(e.from)} → ${titleOf(e.to)}（${EDGE_KINDS[e.kind] || e.kind}${e.label ? "：" + e.label : ""}）`);
+    }
+    lines.push("");
+  }
+
+  lines.push("---");
+  lines.push(`资源总数：${list.length}。需要更多细节时，可直接读取对应 URL 或让我补充。`);
+  return lines.join("\n");
 }
 
 // --- Icons -------------------------------------------------------------------

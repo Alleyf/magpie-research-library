@@ -1,6 +1,9 @@
 "use strict";
-/* 科研资源库 page plugin v0.5.3 (含科研拓扑图 + 提示词 + 富元数据 + 批量补全 + 限流兜底). Data via magpie.options;
-   the page CAN fetch (verified) — stars / SKILL.md meta are enriched on add, no agent needed.
+/* 科研资源库 page plugin v0.6.0 (科研拓扑图 + 提示词管理 + 一键生成 Agent 提示词 + GitHub 仓库自动补全).
+   Data via magpie.options. The page CANNOT reach the network: magpie serves plugin pages
+   with CSP `connect-src 'none'` (verified against a live magpie v0.1.7125 instance), so all
+   remote metadata is fetched agent-side. The page derives titles offline, renders built-in
+   brand icons, flags what still needs filling in, and builds agent prompts.
    Collections are fully user-owned (nothing built-in). Logic mirrors lib.js. */
 (function () {
   var STATUSES = ["待评估", "已收藏", "在用", "已弃用"];
@@ -83,259 +86,72 @@
     if (!r.icon) { var bi = builtinIcon(r.url, r.type); if (bi) r.icon = bi; }
   }
 
-  /* --- online metadata enrichment (page CAN fetch; verified via bridge host) ---
-     Mirrors lib.js. Adds GitHub stars + SKILL.md name/description when a resource is
-     added or its URL changes. All network failures are silent and never block add. */
+  /* --- metadata state (page CANNOT fetch; agent side does the network work) ---
+     See the header note: the page has no outbound network. It flags resources whose
+     remote metadata is still missing (`pendingEnrich`) and hands the work to the
+     agent-side `enrich` tool, which runs in the plugin host outside the sandbox. */
   function parseOwnerRepo(url) {
     var m = String(url || "").match(/github\.com\/([\w.-]+)\/([\w.-]+)/i);
     if (!m) return null;
     return { owner: m[1], repo: m[2].replace(/\.git$/i, "") };
   }
-  function fetchTimeout(url, opts, ms) {
-    var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, ms || 8000) : null;
-    var o = Object.assign({}, opts || {}, ctrl ? { signal: ctrl.signal } : {});
-    try {
-      return fetch(url, o).finally(function () { if (timer) clearTimeout(timer); });
-    } catch (e) {
-      if (timer) clearTimeout(timer);
-      return Promise.reject(e);
-    }
-  }
-  // Real icon (GitHub avatar / favicon) as data URI. Page can fetch; failures -> "".
-  function iconCandidatesLocal(url, typeHint) {
-    var u;
-    try { u = new URL(canonicalizeUrl(url)); } catch (e) { return []; }
-    var host = u.hostname.toLowerCase();
-    var parts = u.pathname.split("/").filter(Boolean);
-    if (host === "github.com" && parts.length >= 1) return ["https://github.com/" + parts[0] + ".png?size=96"];
-    if (host === "x.com" || host === "twitter.com") return ["https://abs.twimg.com/favicons/twitter.3.ico"];
-    var plat = platformForHost(host);
-    if (plat) return [plat.favicon, "https://" + host + "/favicon.ico"];
-    return ["https://" + host + "/favicon.ico", "https://www.google.com/s2/favicons?domain=" + host + "&sz=64"];
-  }
-  function bufToDataUri(buf, mimeHint) {
-    if (!buf || !buf.byteLength) return "";
-    var bytes = new Uint8Array(buf);
-    var max = 64 * 1024;
-    if (bytes.length > max) return "";
-    var bin = "";
-    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    var mime = mimeHint || "";
-    if (!mime) {
-      if (bytes[0] === 0x89 && bytes[1] === 0x50) mime = "image/png";
-      else if (bytes[0] === 0xff && bytes[1] === 0xd8) mime = "image/jpeg";
-      else if (bytes[0] === 0x47 && bytes[1] === 0x49) mime = "image/gif";
-      else if (bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1) mime = "image/x-icon";
-      else mime = "image/png";
-    }
-    return "data:" + mime + ";base64," + btoa(bin);
-  }
-  function fetchIconLocal(url, typeHint) {
-    var candidates = url ? iconCandidatesLocal(url, typeHint) : [];
-    if (!candidates.length) return Promise.resolve("");
-    function next(i) {
-      if (i >= candidates.length) return Promise.resolve("");
-      return fetchTimeout(candidates[i], { headers: { "user-agent": "Mozilla/5.0 magpie-research-library" } }, 8000)
-        .then(function (res) {
-          if (!res || !res.ok) return next(i + 1);
-          var ct = (res.headers && res.headers.get ? res.headers.get("content-type") : "") || "";
-          var mime = ct.split(";")[0].trim();
-          return res.arrayBuffer().then(function (buf) {
-            var uri = bufToDataUri(buf, mime && /^image\//.test(mime) ? mime : "");
-            return uri || next(i + 1);
-          });
-        })
-        .catch(function () { return next(i + 1); });
-    }
-    return next(0);
-  }
-  // Fetch GitHub stars with rate-limit detection + shields.io fallback.
-  // Resolves to { stars, source, reason, resetAt }. Never throws, never returns bare null.
-  function fetchStarsResult(url) {
-    var pr = parseOwnerRepo(url);
-    if (!pr) return Promise.resolve({ stars: null, source: "", reason: "no-repo", resetAt: null });
-    var api = "https://api.github.com/repos/" + pr.owner + "/" + pr.repo;
-    return fetchTimeout(api, { headers: { "accept": "application/vnd.github+json" } }, 8000)
-      .then(function (res) {
-        if (res && res.status === 403) {
-          var reset = res.headers && res.headers.get ? res.headers.get("x-ratelimit-reset") : null;
-          var resetAt = reset ? new Date(Number(reset) * 1000).toISOString() : null;
-          // GitHub API rate-limited -> fall back to shields.io (no quota, CORS-enabled).
-          return fetchStarsViaShields(pr).then(function (v) {
-            return { stars: v, source: v != null ? "shields" : "", reason: "ratelimit", resetAt: resetAt };
-          });
-        }
-        if (!res || !res.ok) return fetchStarsViaShields(pr).then(function (v) {
-          return { stars: v, source: v != null ? "shields" : "", reason: v != null ? "api-failed-fallback" : "api-failed", resetAt: null };
-        });
-        return res.json().then(function (j) {
-          if (j && typeof j.stargazers_count === "number") {
-            return { stars: j.stargazers_count, source: "github", reason: "", resetAt: null };
-          }
-          return fetchStarsViaShields(pr).then(function (v) {
-            return { stars: v, source: v != null ? "shields" : "", reason: "bad-payload", resetAt: null };
-          });
-        });
-      })
-      .catch(function () {
-        return fetchStarsViaShields(pr).then(function (v) {
-          return { stars: v, source: v != null ? "shields" : "", reason: v != null ? "network-fallback" : "network", resetAt: null };
-        });
-      });
-  }
-  // shields.io badge JSON -> approximate star count (e.g. "252k" -> 252000).
-  // Exact when GitHub API is available; approximate only as a fallback so users still see a value.
-  function fetchStarsViaShields(pr) {
-    var url = "https://img.shields.io/github/stars/" + encodeURIComponent(pr.owner) + "/" + encodeURIComponent(pr.repo) + ".json";
-    return fetchTimeout(url, {}, 8000)
-      .then(function (res) { return res && res.ok ? res.json() : null; })
-      .then(function (j) {
-        var v = j && (j.value || j.message);
-        return parseCompactNumber(v);
-      })
-      .catch(function () { return null; });
-  }
-  function parseCompactNumber(v) {
-    var m = String(v == null ? "" : v).trim().match(/^([\d,.]+)\s*([kKmM]?)$/);
+  // --- Page-side metadata -------------------------------------------------
+  // The magpie plugin page runs in a sandbox with `connect-src 'none'`:
+  // it cannot fetch github.com, so the page itself can NEVER reach the
+  // network. All remote metadata (stars, repo description/topics, SKILL.md
+  // name/description, real avatars) is fetched by the agent-side tool host,
+  // which runs outside the sandbox. The page marks what still needs filling
+  // in (`pendingEnrich`) and shows it; the agent tool `enrich` completes it.
+  //
+  // What the page CAN do offline: derive a title/type/source from the URL,
+  // and render built-in brand icons (inline SVG, no network).
+  function parseOwnerRepo(url) {
+    var m = String(url || "").match(/github\.com\/([\w.-]+)\/([\w.-]+)/i);
     if (!m) return null;
-    var n = parseFloat(m[1].replace(/,/g, ""));
-    if (!isFinite(n)) return null;
-    if (/k/i.test(m[2])) n = n * 1000;
-    else if (/m/i.test(m[2])) n = n * 1000000;
-    return Math.round(n);
+    return { owner: m[1], repo: m[2].replace(/\.git$/i, "") };
   }
-  // Backwards-compatible wrapper used elsewhere: resolves to a number or null.
-  function fetchGithubStars(url) {
-    return fetchStarsResult(url).then(function (o) { return o.stars; });
-  }
-  function parseSkillMeta(text) {
-    var s = String(text || "");
-    var m = s.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
-    if (!m) return null;
-    var out = {};
-    m[1].split(/\r?\n/).forEach(function (line) {
-      var kv = line.match(/^([A-Za-z][\w-]*)\s*:\s*(.*)$/);
-      if (!kv) return;
-      var v = kv[2].trim().replace(/^["']|["']$/g, "");
-      out[kv[1].toLowerCase()] = v;
-    });
-    if (!out.name && !out.description) return null;
-    return { name: out.name || "", description: out.description || "" };
-  }
-  function findSkillMdPathsLocal(url) {
-    var pr = parseOwnerRepo(url);
-    if (!pr) return Promise.resolve([]);
-    function tryBranch(i) {
-      var branches = ["main", "master"];
-      if (i >= branches.length) return Promise.resolve([]);
-      var api = "https://api.github.com/repos/" + pr.owner + "/" + pr.repo + "/git/trees/" + branches[i] + "?recursive=1";
-      return fetchTimeout(api, { headers: { "accept": "application/vnd.github+json" } }, 8000)
-        .then(function (res) { return res && res.ok ? res.json() : null; })
-        .then(function (j) {
-          if (!j || !j.tree) return tryBranch(i + 1);
-          var paths = j.tree.filter(function (x) { return /SKILL\.md$/i.test(x.path || ""); })
-            .map(function (x) { return x.path; })
-            .sort(function (a, c) { return (a.split("/").length - c.split("/").length) || a.localeCompare(c); });
-          return paths.length ? paths.slice(0, 8) : tryBranch(i + 1);
-        })
-        .catch(function () { return tryBranch(i + 1); });
-    }
-    return tryBranch(0);
-  }
-  function fetchSkillMeta(url) {
-    var pr = parseOwnerRepo(url);
-    if (!pr) return Promise.resolve(null);
-    var branches = ["main", "master"];
-    function tryBranch(i) {
-      if (i >= branches.length) return tryBranchFallback();
-      var raw = "https://raw.githubusercontent.com/" + pr.owner + "/" + pr.repo + "/" + branches[i] + "/SKILL.md";
-      return fetchTimeout(raw, {}, 8000)
-        .then(function (res) { return res && res.ok ? res.text() : null; })
-        .then(function (txt) { var meta = txt ? parseSkillMeta(txt) : null; return meta || tryBranch(i + 1); })
-        .catch(function () { return tryBranch(i + 1); });
-    }
-    function tryBranchFallback() {
-      return findSkillMdPathsLocal(url).then(function (paths) {
-        var chain = Promise.resolve(null);
-        paths.forEach(function (p) {
-          if (p === "SKILL.md") return;
-          chain = chain.then(function (found) {
-            if (found) return found;
-            var sub = "https://raw.githubusercontent.com/" + pr.owner + "/" + pr.repo + "/" + branches[0] + "/" + p;
-            return fetchTimeout(sub, {}, 8000)
-              .then(function (res) { return res && res.ok ? res.text() : null; })
-              .then(function (txt) { return txt ? parseSkillMeta(txt) : null; })
-              .catch(function () { return null; });
-          });
-        });
-        return chain;
-      });
-    }
-    return tryBranch(0);
-  }
-  // Enrich one resource in place (icon + stars + skill meta). Resolves to changed[]. Never throws.
-  // opts: { force, icon }  — force re-fetches all; icon forces real-icon fetch (for manual parse).
-  function enrichResourceLocal(r, force, opts) {
-    if (!r) return Promise.resolve({ changed: [], issues: [] });
-    opts = opts || {};
-    var jobs = [];
-    var issues = [];
+  // Does this resource still need agent-side enrichment?
+  function needsEnrich(r) {
+    if (!r || !r.url) return false;
+    if (r.pendingEnrich) return true;
     var isSkill = r.type === "Skill" || /skill/i.test(r.url || "");
-    // Real icon: only on explicit manual parse (opts.icon) or force, to keep add fast & offline-safe.
-    if (r.url && (opts.icon || force)) {
-      jobs.push(fetchIconLocal(r.url, r.type).then(function (dataUri) {
-        if (dataUri && dataUri !== r.icon) { r.icon = dataUri; return "icon"; }
-        return null;
-      }));
-    }
-    if (parseOwnerRepo(r.url) && (force || r.stars == null)) {
-      jobs.push(fetchStarsResult(r.url).then(function (o) {
-        if (o.stars != null) {
-          r.stars = o.stars; r.starsAt = nowIso();
-          r.starsSource = o.source || "github"; // "github" = exact, "shields" = approximate
-          return "stars";
-        }
-        if (o.reason === "ratelimit") issues.push({ kind: "ratelimit", resetAt: o.resetAt, title: r.title });
-        else if (o.reason && o.reason !== "no-repo") issues.push({ kind: "stars-failed", title: r.title });
-        return null;
-      }));
-    }
-    if (isSkill && (force || !r.skillName)) {
-      jobs.push(fetchSkillMeta(r.url).then(function (meta) {
-        if (!meta) { issues.push({ kind: "skill-failed", title: r.title }); return null; }
-        var derivedTitle = deriveFromUrl(r.url).title;
-        var changed = [];
-        if (meta.name && (force || !r.title || r.title === derivedTitle)) { r.title = meta.name; changed.push("title"); }
-        if (meta.description && (force || !r.summary)) { r.summary = meta.description; changed.push("summary"); }
-        if (meta.name) { r.skillName = meta.name; changed.push("skillName"); }
-        r.metaAt = nowIso();
-        return changed;
-      }));
-    }
-    return Promise.all(jobs).then(function (groups) {
-      var out = [];
-      groups.forEach(function (g) { if (g) out = out.concat(g); });
-      return { changed: out, issues: issues };
-    }).catch(function () { return { changed: [], issues: [{ kind: "unexpected", title: r.title }] }; });
+    if (parseOwnerRepo(r.url) && r.stars == null) return true;
+    if (isSkill && !r.skillName) return true;
+    // A missing repoMeta alone is not a visible gap: description/topics are a
+    // bonus. Only flag it when the entry has no summary either.
+    if (parseOwnerRepo(r.url) && !r.repoMeta && !r.summary) return true;
+    return false;
+  }
+  // Mark resources as awaiting agent-side enrichment.
+  function markPending(r) {
+    if (!r || !r.url) return;
+    r.pendingEnrich = true;
+  }
+  // Which fields are still missing for a resource.
+  function enrichMissingList(r) {
+    var missing = [];
+    if (parseOwnerRepo(r.url) && r.stars == null) missing.push("star 数");
+    if (parseOwnerRepo(r.url) && !r.repoMeta && !r.summary) missing.push("仓库描述与 topics");
+    if ((r.type === "Skill" || /skill/i.test(r.url || "")) && !r.skillName) missing.push("SKILL.md 的 name/description");
+    if (!r.summary) missing.push("一句话用途");
+    return missing;
+  }
+  // Build a copy-paste instruction that lets any agent fill the gaps.
+  function buildEnrichInstruction(list) {
+    var lines = [];
+    lines.push("请帮我补全科研资源库（research-library）里这几条资源的元信息：");
+    lines.push("");
+    list.forEach(function (r) {
+      var missing = enrichMissingList(r);
+      lines.push("- " + (r.url || r.title) + (missing.length ? "（缺：" + missing.join("、") + "）" : ""));
+    });
+    lines.push("");
+    lines.push("做法：对每条调用 research-library 的 enrich 工具（可指定 ids），或用 add 传同样的 url；");
+    lines.push("GitHub 仓库只需给地址，star、仓库描述、topics、README 摘要、SKILL.md 名称与描述都会自动抓取，不必手工描述。");
+    return lines.join("\n");
   }
   function nowIso() { return new Date().toISOString(); }
   function touch(r) { r.updatedAt = nowIso(); }
-  // Human-readable summary of enrich failures (rate limit / network / skill).
-  function describeIssues(issues) {
-    if (!issues || !issues.length) return "";
-    var rate = issues.filter(function (i) { return i.kind === "ratelimit"; });
-    var other = issues.length - rate.length;
-    var parts = [];
-    if (rate.length) {
-      var ra = rate[0].resetAt;
-      var when = "";
-      if (ra) { var d = new Date(ra); if (!isNaN(d.getTime())) when = "，约 " + d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) + " 重置"; }
-      parts.push("GitHub 接口限流（" + rate.length + " 条" + when + "，已尽量用备用源取近似值）");
-    }
-    if (other) parts.push(other + " 条抓取失败（网络或仓库无对应信息）");
-    return parts.join("；");
-  }
 
   /* --- URL canonicalisation / derivation (mirrors lib.js) --- */
   function canonicalizeUrl(raw) {
@@ -549,8 +365,8 @@
       if (pq.pinned !== null && !!r.pinned !== pq.pinned) return false;
       if (!pq.terms.length) return true;
       var hay = [r.title, r.summary, r.scenario, r.source, r.url, r.type, r.status,
-        r.shareCode || "", r.notes || "",
-        collectionName(r.collectionId)].concat(r.tags || []).join(" ").toLowerCase();
+        r.shareCode || "", r.notes || "", r.skillName || "",
+        collectionName(r.collectionId)].concat(r.tags || [], r.repoTopics || []).join(" ").toLowerCase();
       return pq.terms.every(function (t) { return hay.indexOf(t) >= 0; });
     });
   }
@@ -943,7 +759,8 @@
     var pin = r.pinned ? '<span class="pin" title="已置顶">📌</span>' : "";
     var meta = esc(r.type) + (r.source ? " · " + esc(r.source) : "") + " · " + esc(collectionName(r.collectionId)) +
       (r.stars != null ? " · ★ " + (r.stars >= 1000 ? (r.stars / 1000).toFixed(1).replace(/\.0$/, "") + "k" : r.stars) : "") +
-      (r.useCount ? " · 用过 " + r.useCount + " 次" : "");
+      (r.useCount ? " · 用过 " + r.useCount + " 次" : "") +
+      (needsEnrich(r) ? ' · <span class="pending-flag" title="页面沙箱无外网，需要 agent 侧 enrich 工具补全">待补全</span>' : "");
     var tags = (r.tags || []).length
       ? '<span class="tags">' + r.tags.map(function (t) { return '<span class="tag">' + esc(t) + "</span>"; }).join("") + "</span>" : "";
     var foot = '<span class="card-foot">' + stars(r.rating || 0) +
@@ -1158,7 +975,8 @@
     }
     $("detail-body").innerHTML =
       iconHtml(r) +
-      (r.icon ? "" : '<div class="icon-hint">暂无图标 — 让 agent 跑 enrich 补上</div>') +
+      (r.icon ? "" : '<div class="icon-hint">暂无真实图标 — 页面沙箱无外网，让 agent 跑 enrich 补上</div>') +
+      (needsEnrich(r) ? '<div class="icon-hint">待补全：' + esc(enrichMissingList(r).join("、")) + " — 由 agent 侧 enrich 工具补齐</div>" : "") +
       "<h2>" + (r.pinned ? "📌 " : "") + esc(r.title) + "</h2>" +
       '<div class="card-meta">' + esc(r.type) + (r.source ? " · " + esc(r.source) : "") +
         (r.skillName && r.skillName !== r.title ? " · Skill: " + esc(r.skillName) : "") +
@@ -1170,7 +988,7 @@
           '<button type="button" id="d-copy-url">复制链接</button>' : "") +
         (r.shareCode ? '<button type="button" id="d-copy-code">复制口令</button>' : "") +
         (r.prompt ? '<button type="button" id="d-copy-prompt" class="accent">复制提示词</button>' : "") +
-        (r.url ? '<button type="button" id="d-reparse" title="重新抓取图标 / star / Skill 描述">重新解析</button>' : "") +
+        (r.url ? '<button type="button" id="d-reparse" title="标记为待补全并复制交给 agent 的补全指令">交给 agent 补全</button>' : "") +
         '<button type="button" id="d-use">标记已使用</button>' +
         '<button type="button" id="d-pin">' + (r.pinned ? "取消置顶" : "置顶") + "</button>" +
         '<button type="button" id="d-dup">复制一条</button>' +
@@ -1225,12 +1043,9 @@
       var nu = v.trim() ? canonicalizeUrl(v) : "";
       if (nu !== r.url) {
         r.url = nu; r.icon = ""; fillIcon(r);
-        toast("链接已更新，正在抓取 star / Skill 信息…");
-        enrichResourceLocal(r, true).then(function (out) {
-          if (out.changed.length) { render(); scheduleSave(); }
-          var why = describeIssues(out.issues);
-          toast(out.changed.length ? "已补全：" + out.changed.join("、") + (why ? "；" + why : "") : (why || "未获取到新信息"));
-        });
+        markPending(r);
+        render(); scheduleSave();
+        toast("链接已更新，标记为待 agent 补全（页面沙箱无外网）");
       }
     });
     bind("d-type", function (v) { r.type = v; });
@@ -1271,14 +1086,15 @@
     var cpr = $("d-copy-prompt"); if (cpr) cpr.addEventListener("click", function () { copyText(r.prompt, cpr); });
     var cc = $("d-copy-cmd"); if (cc) cc.addEventListener("click", function () { copyText(r.command, cc); });
     var dre = $("d-reparse"); if (dre) dre.addEventListener("click", function () {
-      dre.disabled = true; dre.textContent = "解析中…";
-      toast("正在重新解析这条资源的元信息…");
-      enrichResourceLocal(r, true, { icon: true }).then(function (out) {
-        dre.disabled = false; dre.textContent = "重新解析";
-        var why = describeIssues(out.issues);
-        if (out.changed.length) { touch(r); render(); scheduleSave(); toast("已补全：" + out.changed.join("、") + (why ? "；" + why : "")); openDetail(r.id); }
-        else toast(why || "未发现新元信息（该资源可能无 GitHub/Skill 信息）");
-      });
+      // The page sandbox cannot reach the network (connect-src 'none'), so a
+      // manual re-parse here means: flag the resource and hand the agent a
+      // ready-to-paste instruction that fills it in.
+      markPending(r);
+      touch(r); render(); scheduleSave();
+      var instruction = buildEnrichInstruction([r]);
+      copyText(instruction, dre);
+      toast("已标记为待补全，并复制了交给 agent 的补全指令");
+      openDetail(r.id);
     });
     $("d-use").addEventListener("click", function () {
       r.useCount = (r.useCount || 0) + 1;
@@ -1382,56 +1198,198 @@
     scheduleSave(); render();
     toast("已导入 " + chosen.length + " 条" +
       (entries.length - chosen.length ? "（跳过 " + (entries.length - chosen.length) + " 条重复/未选）" : ""));
-    // 页面直接抓取 star 与 Skill 描述，不依赖 agent；完成后刷新并保存。
-    enrichNewResources(newIds);
+    // 页面沙箱无外网（connect-src 'none'），无法自行抓取 star / 仓库描述。
+    // 改为标记「待补全」：agent 侧的 enrich 工具会接手（也可复制指令交给任意 agent）。
+    var marked = 0;
+    state.resources.forEach(function (r) {
+      if (newIds.indexOf(r.id) >= 0 && needsEnrich(r)) { markPending(r); marked++; }
+    });
+    if (marked) {
+      touch(state.resources[0]);
+      toast("已导入 " + chosen.length + " 条，其中 " + marked + " 条标记为待补全（让 agent 跑 enrich 即可自动抓取）");
+    } else {
+      toast("已导入 " + chosen.length + " 条" +
+        (entries.length - chosen.length ? "（跳过 " + (entries.length - chosen.length) + " 条重复/未选）" : ""));
+    }
   }
 
-  // Enrich just-added resources in place, then refresh + persist on completion.
-  function enrichNewResources(ids) {
-    var targets = state.resources.filter(function (r) { return ids.indexOf(r.id) >= 0; });
-    if (!targets.length) return;
-    Promise.all(targets.map(function (r) { return enrichResourceLocal(r, false); }))
-      .then(function (outs) {
-        var changed = 0, allIssues = [];
-        outs.forEach(function (o) { changed += o.changed.length; allIssues = allIssues.concat(o.issues); });
-        if (changed) { touch(targets[0]); render(); scheduleSave(); }
-      });
-  }
-
-  // Batch enrich all existing resources (stars + skill meta). Optionally also fetch real icons.
-  // Progress is reported via toast; completes with render + save.
+  // Flag resources whose remote metadata is still missing. The page cannot
+  // fetch it itself, so this hands the work to the agent side (enrich tool)
+  // and offers a copy-paste instruction.
   function enrichAllLocal(opts) {
     opts = opts || {};
     var targets = opts.ids
       ? state.resources.filter(function (r) { return opts.ids.indexOf(r.id) >= 0; })
       : state.resources.slice();
     if (!targets.length) { toast("资源库为空，没有可补全的资源"); return; }
-    var force = !!opts.force;
-    var withIcon = !!opts.icon;
-    var done = 0, changedTotal = 0, resourcesChanged = 0, allIssues = [];
-    toast("正在补全 " + targets.length + " 条资源的元信息…");
-    var chain = Promise.resolve();
-    targets.forEach(function (r) {
-      chain = chain.then(function () {
-        return enrichResourceLocal(r, force, { icon: withIcon }).then(function (out) {
-          done++;
-          if (out.changed.length) { changedTotal += out.changed.length; resourcesChanged++; touch(r); }
-          allIssues = allIssues.concat(out.issues);
-          if (done % 3 === 0 || done === targets.length) {
-            toast("补全进度 " + done + "/" + targets.length + "…");
+    var need = targets.filter(needsEnrich);
+    if (!need.length) { toast("没有待补全的项——所有资源的 star / 描述 / Skill 信息都已齐全"); return; }
+    need.forEach(markPending);
+    render(); scheduleSave();
+    var instruction = buildEnrichInstruction(need);
+    showEnrichPanel(need, instruction);
+  }
+
+  /* --- agent prompt builder (mirrors lib.js buildAgentPrompt) --- */
+  // Group resources by research stage and, within a stage, separate Skill /
+  // prompt / other so an agent can scan by capability and pick one.
+  function buildAgentPrompt(opts) {
+    opts = opts || {};
+    var scope = opts.scope || "filtered";
+    var includePrompts = opts.includePrompts !== false;
+    var includeRelations = opts.includeRelations !== false;
+    var includeUnused = !!opts.includeUnused;
+    var intro = (opts.intro || "").trim() ||
+      "以下是我的科研资源库清单。请在需要时优先选用其中的 Skill / 提示词，并说明你用了哪一项。";
+
+    var list;
+    if (scope === "all") list = state.resources.slice();
+    else if (scope === "selected") list = state.resources.filter(function (r) { return batch.selected[r.id]; });
+    else if (scope === "skills") list = filtered().filter(function (r) { return r.type === "Skill"; });
+    else list = filtered();
+    if (!includeUnused) list = list.filter(function (r) { return r.status !== "已弃用"; });
+    list = sorted(list);
+    if (!list.length) return "";
+
+    var lines = [];
+    lines.push("# 科研资源库");
+    lines.push("");
+    lines.push(intro);
+    lines.push("");
+
+    var groups = new Map();
+    list.forEach(function (r) {
+      var key = r.stage || "__none__";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    });
+    var stageOrder = (state.stages || []).map(function (s) { return s.id; });
+    var ordered = stageOrder.filter(function (id) { return groups.has(id); })
+      .concat([...groups.keys()].filter(function (k) { return k !== "__none__" && stageOrder.indexOf(k) < 0; }));
+    if (groups.has("__none__")) ordered.push("__none__");
+
+    ordered.forEach(function (key) {
+      var items = groups.get(key) || [];
+      if (!items.length) return;
+      lines.push("## " + (key === "__none__" ? "未归类" : stageName(key)) + "（" + items.length + " 项）");
+      lines.push("");
+      var skills = items.filter(function (r) { return r.type === "Skill"; });
+      var promptItems = includePrompts ? items.filter(function (r) { return r.type === "提示词"; }) : [];
+      var others = items.filter(function (r) { return r.type !== "Skill" && r.type !== "提示词"; });
+
+      if (skills.length) {
+        lines.push("### 可用 Skill");
+        lines.push("");
+        skills.forEach(function (r) {
+          // A repo may bundle several skills: show the repo name plus the
+          // concrete skill name when they differ.
+          var label = (r.skillName && r.skillName !== r.title)
+            ? r.title + "（内含 skill：" + r.skillName + "）"
+            : (r.skillName || r.title);
+          lines.push("- **" + label + "**" + (r.stars != null ? "（★ " + r.stars + "）" : "") +
+            (r.url ? " — " + r.url : ""));
+          var bits = [];
+          if (r.summary) bits.push(r.summary);
+          if (r.scenario) bits.push("场景：" + r.scenario);
+          if ((r.tags || []).length) bits.push("标签：" + (r.tags || []).join("、"));
+          if (bits.length) lines.push("  - " + bits.join("；"));
+        });
+        lines.push("");
+      }
+      if (promptItems.length) {
+        lines.push("### 可用提示词");
+        lines.push("");
+        promptItems.forEach(function (r) {
+          lines.push("- **" + r.title + "**" + (r.url ? " — " + r.url : ""));
+          if (r.summary) lines.push("  - 用途：" + r.summary);
+          if (r.prompt) {
+            lines.push("  - 内容：");
+            lines.push("    ```");
+            String(r.prompt).trim().split("\n").forEach(function (l) { lines.push("    " + l); });
+            lines.push("    ```");
           }
         });
-      });
+        lines.push("");
+      }
+      if (others.length) {
+        lines.push("### 其他资源");
+        lines.push("");
+        others.forEach(function (r) {
+          var meta = [];
+          if (r.stars != null) meta.push("★ " + r.stars);
+          if (r.status) meta.push(r.status);
+          if ((r.tags || []).length) meta.push((r.tags || []).join("、"));
+          lines.push("- **" + r.title + "**（" + r.type + (meta.length ? " · " + meta.join(" · ") : "") + "）" +
+            (r.url ? " — " + r.url : ""));
+          if (r.summary) lines.push("  - " + r.summary);
+        });
+        lines.push("");
+      }
     });
-    chain.then(function () {
-      if (resourcesChanged) { render(); scheduleSave(); }
-      var why = describeIssues(allIssues);
-      var approx = state.resources.filter(function (r) { return r.starsSource === "shields"; }).length;
-      var msg = "补全完成：" + targets.length + " 条扫描，" + resourcesChanged + " 条有更新（" + changedTotal + " 项元信息）";
-      if (approx) msg += "；" + approx + " 条 star 为备用源近似值";
-      if (why) msg += "；" + why;
-      toast(msg);
+
+    if (includeRelations) {
+      var inScope = {};
+      list.forEach(function (r) { inScope[r.id] = true; });
+      var edges = (state.edges || []).filter(function (e) { return inScope[e.from] && inScope[e.to]; });
+      if (edges.length) {
+        lines.push("## 资源关系");
+        lines.push("");
+        var titleOf = function (id) {
+          var r = state.resources.filter(function (x) { return x.id === id; })[0];
+          return r ? (r.skillName || r.title) : "#" + id;
+        };
+        edges.forEach(function (e) {
+          lines.push("- " + titleOf(e.from) + " → " + titleOf(e.to) + "（" +
+            (EDGE_KINDS[e.kind] || e.kind) + (e.label ? "：" + e.label : "") + "）");
+        });
+        lines.push("");
+      }
+    }
+
+    lines.push("---");
+    lines.push("资源总数：" + list.length + "。需要更多细节时，可直接读取对应 URL 或让我补充。");
+    return lines.join("\n");
+  }
+
+  // Show the list of resources still waiting for agent-side enrichment plus a
+  // copy-paste instruction that any agent can act on.
+  function showEnrichPanel(list, instruction) {
+    $("enrich-panel").hidden = false;
+    $("enrich-count").textContent = list.length + " 条资源待补全";
+    $("enrich-list").innerHTML = list.map(function (r) {
+      var missing = [];
+      if (parseOwnerRepo(r.url) && r.stars == null) missing.push("star");
+      if (parseOwnerRepo(r.url) && !r.repoMeta) missing.push("仓库描述/topics");
+      if ((r.type === "Skill" || /skill/i.test(r.url || "")) && !r.skillName) missing.push("SKILL.md 名称/描述");
+      if (!r.summary) missing.push("用途");
+      return '<li><span class="enrich-name">' + esc(r.title) + "</span>" +
+        (r.url ? '<span class="enrich-url">' + esc(r.url) + "</span>" : "") +
+        '<span class="enrich-missing">' + esc(missing.join("、") || "元信息") + "</span></li>";
+    }).join("");
+    $("enrich-text").value = instruction;
+  }
+
+  function showPrompt() {
+    $("prompt-panel").hidden = false;
+    refreshPrompt();
+  }
+  function refreshPrompt() {
+    var scopeEl = document.querySelector('input[name="prompt-scope"]:checked');
+    var scope = scopeEl ? scopeEl.value : "filtered";
+    var intro = $("prompt-intro").value.trim();
+    var text = buildAgentPrompt({
+      scope: scope,
+      intro: intro,
+      includePrompts: $("prompt-include-prompts").checked,
+      includeRelations: $("prompt-include-relations").checked,
+      includeUnused: $("prompt-include-unused").checked
     });
+    $("prompt-text").value = text;
+    var scopeName = { filtered: "当前筛选", all: "全部", skills: "仅 Skill", selected: "选中项" }[scope] || scope;
+    var count = text ? (text.match(/^- \*\*/gm) || []).length : 0;
+    $("prompt-stats").textContent = text
+      ? "范围：" + scopeName + " · 收录 " + count + " 项 · 共 " + text.length + " 字符"
+      : "当前范围没有资源可生成。换一个范围或先添加资源。";
   }
 
   /* --- export / import --- */
@@ -2148,6 +2106,19 @@
       // 批量补全：stars + Skill 描述（不强制重抓图标，避免覆盖用户自定义图标）；
       // 单条真实图标可用详情里的「重新解析」。
       enrichAllLocal({ force: false, icon: false });
+    });
+    $("prompt-btn").addEventListener("click", showPrompt);
+    $("enrich-close").addEventListener("click", function () { $("enrich-panel").hidden = true; });
+    $("enrich-copy").addEventListener("click", function (e) { copyText($("enrich-text").value, e.target); });
+    $("prompt-close").addEventListener("click", function () { $("prompt-panel").hidden = true; });
+    $("prompt-refresh").addEventListener("click", refreshPrompt);
+    $("prompt-copy").addEventListener("click", function (e) { copyText($("prompt-text").value, e.target); });
+    $("prompt-intro").addEventListener("input", refreshPrompt);
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="prompt-scope"]'), function (el) {
+      el.addEventListener("change", refreshPrompt);
+    });
+    ["prompt-include-prompts", "prompt-include-relations", "prompt-include-unused"].forEach(function (id) {
+      $(id).addEventListener("change", refreshPrompt);
     });
     $("detail-close").addEventListener("click", closeDetail);
     $("backdrop").addEventListener("click", closeDetail);
