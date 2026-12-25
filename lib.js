@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-export const STATUSES = ["待评估", "已收藏", "在用", "已弃用"];
+// v0.7.8：去掉「待评估」（23/24 条都是它，没信息量）；空状态 = 不标。
+export const STATUSES = ["在用", "已收藏", "已弃用"];
 // v0.5.0: 资源类型集中定义，页面与工具共用同一份清单（含新增「提示词」）。
 export const RESOURCE_TYPES = ["Skill", "提示词", "GitHub 仓库", "推特", "抖音", "小红书", "B站", "微信公众号", "知乎", "论文", "笔记", "其他"];
 export const EDGE_KINDS = {
@@ -76,43 +77,103 @@ export function backfillIcons(lib, seed = null) {
   return n;
 }
 
-// Returns { library, source } where source is "plugins.json" | "fallback-file" | "seed".
+// v0.7.0: the library lives in its own file — the plugin service serves it, the
+// page writes it through that service, and the agent tools write it here. One
+// file, one truth. magpie's plugins.json (options.library) is only a migration
+// source now: magpie keeps options in memory while running, so writing there
+// while the app is open loses whichever side writes second.
+export function storeFile(env = process.env) {
+  return join(configDir(env), "research-library", "library.json");
+}
+
+function readStore(env) {
+  const hit = readJson(storeFile(env));
+  if (hit && hit.library && Array.isArray(hit.library.resources)) {
+    return { library: hit.library, ui: hit.ui || null, settings: hit.settings || null };
+  }
+  // tolerate a bare library file (hand-edited, or exported by hand)
+  if (hit && Array.isArray(hit.resources)) return { library: hit, ui: null, settings: null };
+  return null;
+}
+
+// Returns { library, ui, settings, source } where source is
+// "library.json" | "plugins.json" (migrated) | "fallback-file" | "seed".
 export function loadState(env = process.env) {
   const dir = configDir(env);
+  const own = readStore(env);
+  if (own) {
+    const library = normalize(own.library);
+    migrateLibrary(library);
+    backfillIcons(library);
+    return { library, ui: own.ui, settings: own.settings, source: "library.json" };
+  }
   const pluginsFile = readJson(join(dir, "plugins.json"));
   const entry = pluginsFile ? findEntry(pluginsFile.plugins) : null;
   if (entry?.options?.library?.resources) {
     const library = normalize(entry.options.library);
     migrateLibrary(library);
     backfillIcons(library);
-    return { library, source: "plugins.json" };
+    const ui = entry.options.ui || null;
+    const settings = entry.options.settings || null;
+    // migrate once, in place: from now on the plugin owns this file
+    try { saveState(library, ui, env, settings); } catch { /* read-only disk: keep serving */ }
+    return { library, ui, settings, source: "plugins.json" };
   }
   const fallback = readJson(join(dir, "research-library.json"));
   if (fallback?.resources) {
     const library = normalize(fallback);
     migrateLibrary(library);
     backfillIcons(library);
-    return { library, source: "fallback-file" };
+    return { library, ui: null, settings: null, source: "fallback-file" };
   }
-  return { library: loadSeed(), source: "seed" };
+  return { library: loadSeed(), ui: null, settings: null, source: "seed" };
 }
 
-// Writes library back. Returns where it was written.
-export function saveState(library, env = process.env) {
-  backfillIcons(library);
-  const dir = configDir(env);
-  mkdirSync(dir, { recursive: true });
-  const pluginsPath = join(dir, "plugins.json");
-  const pluginsFile = readJson(pluginsPath);
-  const entry = pluginsFile ? findEntry(pluginsFile.plugins) : null;
-  if (entry) {
-    entry.options = { ...(entry.options || {}), library };
-    atomicWrite(pluginsPath, JSON.stringify(pluginsFile, null, 2) + "\n");
-    return "plugins.json";
+// Writes library (and optional ui / settings) back. Returns the store file name.
+// `saveState(library)` still works; the second argument may also be an env object.
+export function saveState(library, ui, env = process.env, settings) {
+  if (typeof ui === "string" || (ui && typeof ui === "object" && (ui.HOME || ui.XDG_CONFIG_HOME) && !ui.mode && !ui.view && !ui.sort)) {
+    // called as saveState(library, env)
+    env = ui;
+    ui = undefined;
   }
-  const fallbackPath = join(dir, "research-library.json");
-  atomicWrite(fallbackPath, JSON.stringify(library, null, 2) + "\n");
-  return fallbackPath;
+  backfillIcons(library);
+  const file = storeFile(env);
+  mkdirSync(dirname(file), { recursive: true });
+  let prev = {};
+  try { prev = readJson(file) || {}; } catch { prev = {}; }
+  const next = {
+    ...prev,
+    version: 1,
+    savedAt: new Date().toISOString(),
+    library,
+    ui: ui === undefined ? (prev.ui || null) : ui,
+    settings: settings === undefined ? (prev.settings || null) : settings,
+  };
+  atomicWrite(file, JSON.stringify(next, null, 2) + "\n");
+  return "library.json";
+}
+
+// Reading just the small preference blob (ui + ai settings) without touching
+// the library: the service stores the AI model choice there.
+export function loadPrefs(env = process.env) {
+  const hit = readStore(env);
+  return { ui: hit?.ui || null, settings: hit?.settings || null };
+}
+
+export function savePrefs(patch, env = process.env) {
+  const file = storeFile(env);
+  mkdirSync(dirname(file), { recursive: true });
+  let prev = {};
+  try { prev = readJson(file) || {}; } catch { prev = {}; }
+  const next = {
+    ...prev,
+    version: 1,
+    ui: patch.ui === undefined ? (prev.ui || null) : patch.ui,
+    settings: { ...(prev.settings || {}), ...(patch.settings || {}) },
+  };
+  atomicWrite(file, JSON.stringify(next, null, 2) + "\n");
+  return next.settings;
 }
 
 function atomicWrite(path, text) {
@@ -459,7 +520,7 @@ export function parseShareText(text, lib = null) {
     title, type: platform.type,
     source: author ? platform.name + " · " + author : platform.name,
     author, url, tags, notes, summary: "", shareCode,
-    status: "待评估",
+    status: "",
     stage: stageId ? stageName(stageLib, stageId) : null,
     collection: inbox ? inbox.name : null,
   };
@@ -545,7 +606,7 @@ export function filterResources(lib, { query = "", collection = "", collectionId
   });
 }
 
-export const SORTS = ["recent", "used", "rating", "title", "useCount"];
+export const SORTS = ["recent", "used", "rating", "title", "useCount", "stars"];
 export function sortResources(list, sort = "recent") {
   const by = {
     recent: (a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")) || b.id - a.id,
@@ -553,6 +614,9 @@ export function sortResources(list, sort = "recent") {
     rating: (a, b) => (b.rating || 0) - (a.rating || 0),
     title: (a, b) => String(a.title).localeCompare(String(b.title), "zh"),
     useCount: (a, b) => (b.useCount || 0) - (a.useCount || 0),
+    // star 多的在前；没有 star 的资源（提示词、笔记、非 GitHub 链接）排最后
+    stars: (a, b) => (b.stars == null ? -1 : b.stars) - (a.stars == null ? -1 : a.stars) ||
+      String(a.title).localeCompare(String(b.title), "zh"),
   }[sort] || (() => 0);
   return [...list].sort((a, b) => (!!b.pinned - !!a.pinned) || by(a, b));
 }
@@ -662,7 +726,7 @@ export function addResource(lib, input) {
     title: input.title || derived.title || "未命名笔记",
     type: input.type || derived.type,
     url, collectionId,
-    status: STATUSES.includes(input.status) ? input.status : "待评估",
+    status: STATUSES.includes(input.status) ? input.status : "",
     rating: input.rating ? Math.min(5, Math.max(1, Math.round(input.rating))) : 3,
     source: input.source ?? derived.source,
     summary: input.summary || "", scenario: input.scenario || "",
@@ -714,7 +778,7 @@ export function markUsed(lib, id) {
   if (!r) return { updated: false, error: "找不到该资源" };
   r.useCount = (r.useCount || 0) + 1;
   r.lastUsedAt = new Date().toISOString();
-  if (r.status === "待评估") r.status = "在用";
+
   r.updatedAt = r.lastUsedAt;
   return { updated: true, resource: publicView(lib, r) };
 }
@@ -1080,7 +1144,7 @@ function letterSvg(letter, bg) {
 }
 
 // Offline brand icon by URL/type. Returns a data URI (no network needed) or "".
-export function builtinIcon(url, type) {
+export function builtinIcon(url, type, title) {
   var host = "";
   try { host = new URL(canonicalizeUrl(url)).hostname.toLowerCase(); } catch (e) { /* ignore */ }
   if (type === "提示词" || /prompt/i.test(type || "")) return svgDataUri(SPARK_MARK, "#f3ece0");
@@ -1093,7 +1157,24 @@ export function builtinIcon(url, type) {
     "微信公众号": ["微", "#07c160"], "知乎": ["知", "#056de8"]
   };
   if (plat && PLAT_STYLE[plat.type]) return letterSvg(PLAT_STYLE[plat.type][0], PLAT_STYLE[plat.type][1]);
-  return "";
+  // v0.7.5：兜底预设图标 —— 没有可抓的链接（或抓不到 favicon）时也得有个像样的图标，
+  // 不再退化成「标题首字母的灰块」。按类型给固定底色 + 首字。
+  var TYPE_STYLE = {
+    "笔记": ["#6b5b95"], "其他": ["#7a7468"], "推特": ["#111"], "论文": ["#3f5a7a"],
+    "GitHub 仓库": ["#24292f"], "Skill": ["#4d7a52"], "提示词": ["#8a6d3b"],
+  };
+  var bg = (TYPE_STYLE[type] || ["#7a7468"])[0];
+  var ch = String(title || type || "").trim().slice(0, 1).toUpperCase() || "?";
+  return letterSvg(/^[\w\u4e00-\u9fff]$/.test(ch) ? ch : "•", bg);
+}
+
+// 图标是不是「占位」的（没抓过真实 favicon / 头像）——用于决定要不要去网上抓一次。
+export function isPlaceholderIcon(r) {
+  if (!r) return false;
+  if (!r.icon) return true;
+  if (r.iconKind === "remote") return false;
+  if (r.iconKind === "preset") return true;
+  return r.icon === builtinIcon(r.url, r.type, r.title);
 }
 
 function parseOwnerRepo(url) {
@@ -1327,13 +1408,15 @@ export async function enrichResource(r, opts = {}) {
   var timeoutMs = opts.timeoutMs || 8000;
   var changed = [];
   if (!r) return { id: null, changed: changed };
-  if (force || !r.icon) {
+  if (force || isPlaceholderIcon(r)) {
     var icon = "";
+    // 规则（v0.7.5）：有完整 URL → 抓该站 favicon；GitHub → 作者头像（iconCandidates 已按 host 区分）；
+    // 抓不到 / 没有链接 → 用按类型的预设图标兜底，保证每条资源都有图标。
     try { icon = await fetchIcon(r.url, fetchImpl, timeoutMs, r.type); } catch (e) { /* ignore */ }
-    if (icon) { r.icon = icon; changed.push("icon"); }
-    else if (!r.icon) {
-      var bi = builtinIcon(r.url, r.type);
-      if (bi) { r.icon = bi; changed.push("icon(brand)"); }
+    if (icon) { r.icon = icon; r.iconKind = "remote"; changed.push("icon"); }
+    else if (force || !r.icon || r.iconKind !== "remote") {
+      var bi = builtinIcon(r.url, r.type, r.title);
+      if (bi) { r.icon = bi; r.iconKind = "preset"; changed.push("icon(preset)"); }
     }
   }
   if (parseOwnerRepo(r.url) && (force || r.stars == null)) {
@@ -1401,7 +1484,7 @@ export async function enrichAll(lib, opts = {}) {
   for (var i = 0; i < list.length; i++) {
     var r = list[i];
     var isSkill = r.type === "Skill" || /skill/i.test(r.url || "");
-    var needs = force || r.pendingEnrich || !r.icon || (parseOwnerRepo(r.url) && r.stars == null) || (isSkill && !r.skillName);
+    var needs = force || r.pendingEnrich || isPlaceholderIcon(r) || (parseOwnerRepo(r.url) && r.stars == null) || (isSkill && !r.skillName);
     if (!needs) { result.skipped++; continue; }
     var out = await enrichResource(r, { fetchImpl: fetchImpl, force: force, timeoutMs: opts.timeoutMs });
     if (out.changed.length) { result.enriched++; result.details.push(out); }
@@ -1632,10 +1715,38 @@ export async function refreshIcons(lib, { force = false, fetchImpl } = {}) {
   backfillIcons(lib);
   let filled = 0, failed = 0, skipped = 0;
   for (const r of lib.resources) {
-    if (r.icon && !force) { skipped++; continue; }
+    if (!force && r.iconKind === "remote" && r.icon) { skipped++; continue; }
     const icon = await fetchIcon(r.url, fetchImpl, 8000, r.type);
-    if (icon) { r.icon = icon; filled++; }
-    else failed++;
+    if (icon) { r.icon = icon; r.iconKind = "remote"; filled++; }
+    else {
+      const bi = builtinIcon(r.url, r.type, r.title);
+      if (bi) { r.icon = bi; r.iconKind = "preset"; }
+      failed++;
+    }
   }
   return { filled, failed, skipped, total: lib.resources.length };
+}
+
+// v0.7.5：只抓图标（URL favicon / GitHub 作者头像），不碰模型的批量入口。
+// targets: [{ id, url, type, title }] —— 页面只传必要字段，不必把整库（含 data URI 图标）发来。
+export async function fetchIconsFor(targets, { force = false, concurrency = 4, fetchImpl = globalThis.fetch, timeoutMs = 8000 } = {}) {
+  const list = (targets || []).filter((t) => t && t.id != null);
+  const icons = {};
+  let filled = 0, failed = 0;
+  let i = 0;
+  async function worker() {
+    while (i < list.length) {
+      const t = list[i++];
+      let icon = "";
+      try { icon = await fetchIcon(t.url, fetchImpl, timeoutMs, t.type); } catch { /* ignore */ }
+      if (icon) { icons[t.id] = { icon, kind: "remote" }; filled++; }
+      else {
+        const preset = builtinIcon(t.url, t.type, t.title);
+        if (preset) { icons[t.id] = { icon: preset, kind: "preset" }; }
+        failed++;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, list.length || 1) }, worker));
+  return { icons, filled, failed, total: list.length };
 }

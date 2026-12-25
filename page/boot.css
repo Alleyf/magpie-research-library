@@ -1,0 +1,14 @@
+/* 带路页：只在跳转前出现一瞬，跟着 magpie 的纸面风格走。 */
+:root { color-scheme: light dark; }
+body {
+  margin: 0; min-height: 100vh; display: grid; place-items: center;
+  background: var(--magpie-bg, #faf8f3); color: var(--magpie-fg, #23201b);
+  font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.boot { display: flex; align-items: center; gap: 12px; padding: 24px; text-align: left; }
+.boot p { margin: 0; color: var(--magpie-fg, #23201b); opacity: .72; }
+.boot button {
+  margin-left: 10px; padding: 3px 12px; font: inherit; cursor: pointer;
+  color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 8px;
+  opacity: .7;
+}

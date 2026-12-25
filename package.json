@@ -2,17 +2,21 @@
   "dependencies": {
     "@opencode-ai/plugin": "^1.0.0"
   },
-  "description": "科研资源库：页面 + agent 工具 + 科研拓扑图。收藏、搜索、评估 Skill / 提示词 / GitHub 仓库 / 论文 / 推特帖子、抖音小红书B站分享与笔记，按科研环节连成拓扑；一键生成可复制给 agent 的分类提示词，GitHub 仓库只给地址即自动补全元信息。集合与环节完全由用户管理。",
+  "description": "科研资源库：页面 + agent 工具 + 科研拓扑图 + 内置 AI。收藏、检索、评估 Skill / 提示词 / GitHub 仓库 / 论文 / 推特帖子、抖音小红书B站分享与笔记，按科研环节连成拓扑；添加资源时用 magpie 自己的模型解析补全元信息，拓扑可 AI 自动分类排版、拖拽直连建关系。集合与环节完全由用户管理。",
   "files": [
     "index.js",
     "lib.js",
+    "ai.js",
+    "server.js",
     "data",
     "page",
+    "ui",
     "README.md"
   ],
   "keywords": [
     "magpie",
     "magpie-plugin",
+    "magpie-page",
     "opencode",
     "opencode-plugin",
     "research",
@@ -21,7 +25,8 @@
     "skills",
     "prompt",
     "agent-prompt",
-    "knowledge-base"
+    "knowledge-base",
+    "llm"
   ],
   "license": "MIT",
   "repository": {
@@ -38,15 +43,22 @@
       "titles": {
         "en": "Research Library",
         "zh": "科研资源库"
+      },
+      "service": {
+        "port": 3496,
+        "option": "port"
       }
     },
+    "options": {
+      "port": 3496
+    },
     "summary": {
-      "en": "Research library with a dynamic topology graph of your workflow stages and resource relations, plus agent tools.",
-      "zh": "收藏与检索科研资源，并按科研环节连成动态拓扑图；页面管理，agent 可查可加可维护关系。"
+      "en": "Research library with a dynamic topology graph of your workflow stages and resource relations, plus AI fill-in and AI graph tidy-up using magpie's own models.",
+      "zh": "收藏与检索科研资源，按科研环节连成动态拓扑图；用 magpie 自己的模型解析补全元信息、自动分类排版，拖拽即可连关系。"
     }
   },
   "main": "./index.js",
   "name": "magpie-research-library",
   "type": "module",
-  "version": "0.6.0"
+  "version": "0.8.4"
 }

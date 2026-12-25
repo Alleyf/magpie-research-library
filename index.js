@@ -3,6 +3,7 @@
 // IMPORTANT: export only the plugin function — magpie calls every exported
 // function as a plugin. Core logic lives in lib.js.
 import { tool } from "@opencode-ai/plugin";
+import { startService } from "./server.js";
 import {
   loadState, saveState, searchResources, listLibrary, addResource, updateResource,
   createCollection, renameCollection, deleteCollection, moveCollection,
@@ -14,10 +15,21 @@ import {
   createStage, renameStage, deleteStage, moveStage,
 } from "./lib.js";
 
-function note(where) {
-  return where === "plugins.json"
-    ? "已写入 magpie 的 plugins.json（options.library）；页面里重新打开「科研资源库」即可看到。"
-    : `注意：没在 plugins.json 里找到本插件条目，已写入备用文件 ${where}；页面可能看不到这次修改，请确认插件已通过 magpie plugin add 安装。`;
+// v0.7.0: the plugin also serves its own page over a local HTTP service, so the
+// page can reach magpie's models (magpie plugin pages have no network at all).
+// The host is Bun; starting the server at module load is the documented pattern.
+const serviceReady = startService()
+  .then((info) => {
+    console.log(`[research-library] listening on http://127.0.0.1:${info.port}`);
+    return info;
+  })
+  .catch((err) => {
+    console.error("[research-library] 服务起不来：" + (err?.message || err));
+    return null;
+  });
+
+function note() {
+  return "已写入科研资源库的库文件 ~/.config/magpie/research-library/library.json，页面（重新打开即可）会直接看到。";
 }
 
 export const ResearchLibraryTools = async () => ({
@@ -104,9 +116,9 @@ export const ResearchLibraryTools = async () => ({
             language: stored.repoMeta.language || "",
           };
         }
-        const where = saveState(library);
+        saveState(library);
         const extra = result.createdCollection ? `已新建集合「${result.createdCollection}」。` : "";
-        return JSON.stringify({ ...result, message: extra + note(where) }, null, 2);
+        return JSON.stringify({ ...result, message: extra + note() }, null, 2);
       },
     }),
 
@@ -178,8 +190,8 @@ export const ResearchLibraryTools = async () => ({
         }
         const ok = result.created || result.updated || result.deleted || result.moved;
         if (!ok) return JSON.stringify(result, null, 2);
-        const where = saveState(library);
-        return JSON.stringify({ ...result, message: note(where) }, null, 2);
+        saveState(library);
+        return JSON.stringify({ ...result, message: note() }, null, 2);
       },
     }),
 
@@ -192,14 +204,14 @@ export const ResearchLibraryTools = async () => ({
       async execute(args) {
         const { library } = loadState();
         const result = await refreshIcons(library, { force: !!args.force });
-        const where = saveState(library);
-        return JSON.stringify({ ...result, message: note(where) }, null, 2);
+        saveState(library);
+        return JSON.stringify({ ...result, message: note() }, null, 2);
       },
     }),
 
     enrich: tool({
       description:
-        "补全科研资源库里资源的元数据（Enrich research library resources）：GitHub 仓库抓 star 数与仓库元信息（description、topics→标签、语言，仓库没写描述时用 README 摘要）、Skill 仓库读 SKILL.md 的 name/description 作为标题与用途、给缺图标的资源抓真实图标（失败回退内置品牌图标）。**页面沙箱无外网**（connect-src 'none'），页面里新增的 GitHub 资源会被标为「待补全」，本工具会连同这些待补全项一起处理。给 GitHub 仓库地址即可，内容自动抓取，不必手填。用户说「补全信息/更新 star 数/刷新图标/同步 Skill 描述」时用。默认只处理缺失项；force=true 时全部重抓（含已存在的标题/用途/star）。",
+        "补全科研资源库里资源的元数据（Enrich research library resources）：GitHub 仓库抓 star 数与仓库元信息（description、topics→标签、语言，仓库没写描述时用 README 摘要）、Skill 仓库读 SKILL.md 的 name/description 作为标题与用途、给缺图标的资源抓真实图标（失败回退内置品牌图标）。页面里的「AI 补全元信息」走的是插件服务 + magpie 自己的模型（会写一句话用途/标签/环节）；本工具只抓硬元信息、不耗模型额度，适合批量跑或 agent 自主维护。给 GitHub 仓库地址即可，内容自动抓取，不必手填。用户说「补全信息/更新 star 数/刷新图标/同步 Skill 描述」时用。默认只处理缺失项；force=true 时全部重抓（含已存在的标题/用途/star）。",
       args: {
         ids: tool.schema.array(tool.schema.number().int()).optional().describe("只补全指定资源 id 列表；省略则处理全部（含页面标记的待补全项）"),
         force: tool.schema.boolean().optional().describe("true 时连已有数据一起重抓，默认只补缺失"),
@@ -209,11 +221,11 @@ export const ResearchLibraryTools = async () => ({
         const pending = pendingEnrichResources(library).map((r) => r.id);
         const ids = args.ids || (pending.length ? pending : undefined);
         const result = await enrichAll(library, { ids, force: !!args.force, timeoutMs: 10000 });
-        const where = saveState(library);
+        saveState(library);
         return JSON.stringify({
           ...result,
           pendingBefore: pending.length,
-          message: (pending.length ? `已处理 ${pending.length} 条页面待补全项。` : "") + note(where),
+          message: (pending.length ? `已处理 ${pending.length} 条页面待补全项。` : "") + note(),
         }, null, 2);
       },
     }),
@@ -251,8 +263,8 @@ export const ResearchLibraryTools = async () => ({
         const { library } = loadState();
         const result = updateResource(library, args);
         if (!result.updated) return JSON.stringify(result, null, 2);
-        const where = saveState(library);
-        return JSON.stringify({ ...result, message: note(where) }, null, 2);
+        saveState(library);
+        return JSON.stringify({ ...result, message: note() }, null, 2);
       },
     }),
     graph: tool({
@@ -286,8 +298,8 @@ export const ResearchLibraryTools = async () => ({
         else if (args.action === "move_stage") result = moveStage(library, { name: args.stage, direction: args.direction || "left" });
         const ok = result.created || result.deleted || result.updated || result.moved;
         if (!ok) return JSON.stringify(result, null, 2);
-        const where = saveState(library);
-        return JSON.stringify({ ...result, message: note(where) }, null, 2);
+        saveState(library);
+        return JSON.stringify({ ...result, message: note() }, null, 2);
       },
     }),
 

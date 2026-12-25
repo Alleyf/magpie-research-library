@@ -71,7 +71,7 @@
    "rating": 4,
    "scenario": "写摘要与引言、方法/实验章节起草、投稿前查 AI 式套话",
    "source": "GitHub · gulucaptain",
-   "status": "待评估",
+   "status": "",
    "summary": "从 60 篇 CVPR/ICCV/NeurIPS 获奖论文蒸馏的写作 Skill：按最佳论文的论证方式起草标题、摘要、引言、方法与实验，未提供的数字与引用留 [TODO] 不编造，附风格检查器。",
    "tags": [
     "写作",
@@ -132,7 +132,7 @@
    "rating": 3,
    "scenario": "",
    "source": "推特 / X",
-   "status": "待评估",
+   "status": "",
    "summary": "完美AI写作的prompt",
    "tags": [
     "推特",
@@ -158,7 +158,7 @@
    "rating": 5,
    "scenario": "实验图定稿、多面板拼图、投稿前检查",
    "source": "GitHub · Tavotto",
-   "status": "待评估",
+   "status": "",
    "summary": "把 AI/matplotlib 画的科研图打磨到可投稿：画布上改标题图例曲线、多面板按毫米排版、导出前按期刊规范检查（字号下限、栏宽、dpi），脚本不动。",
    "tags": [
     "绘图",
@@ -217,7 +217,7 @@
    "rating": 4,
    "scenario": "设计 Figure 1、方法图前找灵感",
    "source": "GitHub · qwdwqfwq",
-   "status": "待评估",
+   "status": "",
    "summary": "顶会论文配图画廊，作图前找版式与风格参考。",
    "tags": [
     "绘图",
@@ -276,7 +276,7 @@
    "rating": 4,
    "scenario": "日常科研流程提效",
    "source": "GitHub · Imbad0202",
-   "status": "待评估",
+   "status": "",
    "summary": "学术研究 Skill 集合，覆盖科研工作流多个环节。",
    "tags": [
     "科研方法",
@@ -336,7 +336,7 @@
    "rating": 3,
    "scenario": "方法架构图、流程示意图",
    "source": "GitHub · Sleepy-Avacado",
-   "status": "待评估",
+   "status": "",
    "summary": "生成论文示意图/架构图的 Skill。",
    "tags": [
     "绘图",
@@ -378,7 +378,7 @@
    "rating": 3,
    "scenario": "从论文 PDF 里抠图、图矢量化",
    "source": "GitHub · tanzhouhu",
-   "status": "待评估",
+   "status": "",
    "summary": "把 PDF 中的图提取并矢量化，便于复用与再编辑。",
    "tags": [
     "绘图",
@@ -418,7 +418,7 @@
    "rating": 3,
    "scenario": "论文各章节写作与打磨",
    "source": "GitHub · zsyggg",
-   "status": "待评估",
+   "status": "",
    "summary": "论文写作工艺类 Skill 集合，覆盖成文各环节的打磨技巧。",
    "tags": [
     "写作",
@@ -478,7 +478,7 @@
    "rating": 5,
    "scenario": "选题评估、文献调研、投稿前自审",
    "source": "GitHub · HKUSTDial",
-   "status": "待评估",
+   "status": "",
    "summary": "港科大（广州）数据智能与分析实验室的导师技能库：文献综述、Idea 评估、投稿前审稿等结构化科研认知。",
    "tags": [
     "科研方法",
@@ -539,7 +539,7 @@
    "rating": 5,
    "scenario": "推进课题时做判断校准、写论文与模拟审稿",
    "source": "GitHub · HKUSTDial",
-   "status": "待评估",
+   "status": "",
    "summary": "Vibe Research 的方法论与认知闭环插件：伴随式导师指引、证据护栏、决策溯源与阶段复盘，补全 Supervisor-Skills 缺失的实时指导。",
    "tags": [
     "科研方法",
@@ -595,7 +595,7 @@
    "rating": 4,
    "scenario": "写论文前通读、卡壳时查规范",
    "source": "GitHub · zlab-princeton-internal",
-   "status": "待评估",
+   "status": "",
    "summary": "普林斯顿 ZLab 的学术写作指南，系统讲论文结构与表达规范。",
    "tags": [
     "写作",
@@ -635,7 +635,7 @@
    "rating": 4,
    "scenario": "实验图、结果图绘制",
    "source": "GitHub · ChenLiu-1996",
-   "status": "待评估",
+   "status": "",
    "summary": "面向论文的绘图代码与样式参考，作图时可直接借鉴配色与版式。",
    "tags": [
     "绘图",
@@ -694,7 +694,7 @@
    "rating": 3,
    "scenario": "画方法图、架构图",
    "source": "GitHub · xzx34",
-   "status": "待评估",
+   "status": "",
    "summary": "论文绘图工具，辅助生成与调整学术论文配图。",
    "tags": [
     "绘图",
@@ -733,7 +733,7 @@
    "rating": 3,
    "scenario": "改引言与结论、投稿前自查语气",
    "source": "GitHub · Kiterlin",
-   "status": "待评估",
+   "status": "",
    "summary": "反防御性写作：削减论文里过度设防、层层限定与自我削弱的表达，让主张更直接。",
    "tags": [
     "写作",
@@ -790,7 +790,7 @@
    "rating": 4,
    "scenario": "论文定稿前降 AIGC 率、去 AI 味",
    "source": "GitHub · xiaofenggan01",
-   "status": "待评估",
+   "status": "",
    "summary": "降低学术论文 AIGC 检测率的 Skill，三轮协议：去 AI 痕迹、注入书面学术特征、自检审计，保学术语体为硬底线。",
    "tags": [
     "写作",
@@ -830,7 +830,7 @@
    "url": "",
    "collectionId": 2,
    "source": "",
-   "status": "待评估",
+   "status": "",
    "rating": 4,
    "summary": "按目标期刊语气润色中文摘要，保留原意与关键数字",
    "scenario": "摘要定稿前精修表达",
