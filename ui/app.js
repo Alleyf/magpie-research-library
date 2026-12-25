@@ -2309,8 +2309,11 @@
     var idMap = {};
     (incoming.resources || []).forEach(function (r) {
       var url = r.url ? canonicalizeUrl(r.url) : "";
-      var existing = url && state.resources.filter(function (x) {
+      var existing = url ? state.resources.filter(function (x) {
         return x.url && canonicalizeUrl(x.url) === url;
+      })[0] : state.resources.filter(function (x) {
+        // 提示词/笔记这类没有链接，按「类型 + 标题」判重，否则每次补入都会多出一份
+        return !x.url && x.title === r.title && x.type === r.type;
       })[0];
       if (existing) { idMap[r.id] = existing.id; skipped++; return; }
       var copy = JSON.parse(JSON.stringify(r));
@@ -2360,8 +2363,20 @@
       $("io-title").textContent = "导入";
       $("io-hint").textContent = "粘贴导出的 JSON。合并：按链接去重、保留现有；替换：整体覆盖（先导出备份）。";
       $("io-text").value = "";
+      var seedCount = ((window.__SEED__ || {}).resources || []).length;
       actions.innerHTML = '<button type="button" id="io-do-import" class="primary">确认导入</button>' +
+        (seedCount ? '<button type="button" id="io-seed">补入内置资源（' + seedCount + ' 条）</button>' : "") +
         '<button type="button" id="io-close">取消</button>';
+      var seedBtn = $("io-seed");
+      if (seedBtn) seedBtn.addEventListener("click", function () {
+        // 老库只缺内置资源时用这个：按链接去重、只补缺的，不覆盖任何已有数据
+        var seed = window.__SEED__ || {};
+        var res = importMerge(seed);
+        backfillIcons(state, seed);
+        closePanels(); scheduleSave(); render();
+        toast("补入 " + res.imported + " 条内置资源（跳过已有 " + res.skipped + " 条" +
+          (res.edgesImported ? "，加 " + res.edgesImported + " 条关系" : "") + "）");
+      });
       $("io-text").addEventListener("input", function () {
         try {
           var p = JSON.parse($("io-text").value);
