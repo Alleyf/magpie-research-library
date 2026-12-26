@@ -5,12 +5,12 @@
 import { tool } from "@opencode-ai/plugin";
 import { startService } from "./server.js";
 import {
-  loadState, saveState, searchResources, listLibrary, addResource, updateResource,
+  loadState, updateStore, mergeEnrichment, filterResources, searchResources, listLibrary, addResource, updateResource,
   createCollection, renameCollection, deleteCollection, moveCollection,
-  fetchIcon, refreshIcons, libraryStats,
+  refreshIcons, libraryStats,
   enrichResource, enrichAll, builtinIcon,
   buildAgentPrompt,
-  pendingEnrichResources, markPendingEnrich,
+  pendingEnrichResources,
   listGraph, addEdge, removeEdge, setStage,
   createStage, renameStage, deleteStage, moveStage,
 } from "./lib.js";
@@ -38,19 +38,22 @@ export const ResearchLibraryTools = async () => ({
       description:
         "搜索用户的科研资源库（Research library search）。写论文、画图、做实验前先查这里有没有现成的 Skill / 提示词 / GitHub 仓库 / 推特帖子 / 抖音小红书B站分享可用，例如查「写作」「绘图」「审稿」，也可按分享口令搜。Returns matching resources with title, url, summary, tags, status, rating, shareCode, prompt (提示词正文), stars (GitHub star 数), skillName.",
       args: {
-        query: tool.schema.string().optional().describe("关键词空格分隔（AND），支持 tag:写作 type:Skill status:在用 collection:论文写作 pinned:yes 语法；留空返回全部"),
+        query: tool.schema.string().optional().describe("关键词空格分隔（AND），支持 tag:写作 type:Skill stage:数据绘图 status:在用 collection:论文写作 pinned:yes 语法，留空分页列出资源"),
         collection: tool.schema.string().optional().describe("集合名（用户自建，如「论文写作」；「未分类」指无集合）"),
         type: tool.schema.string().optional().describe("类型：Skill / 提示词 / GitHub 仓库 / 推特 / 抖音 / 小红书 / B站 / 微信公众号 / 知乎 / 论文 / 笔记 / 其他"),
-        status: tool.schema.string().optional().describe("状态：待评估 / 已收藏 / 在用 / 已弃用"),
+        status: tool.schema.string().optional().describe("状态：已收藏 / 在用 / 已弃用"),
         tag: tool.schema.string().optional().describe("按标签过滤"),
         pinned: tool.schema.boolean().optional().describe("true 只看置顶"),
         stage: tool.schema.string().optional().describe("科研环节：选题调研 / 方案设计 / 实验实现 / 数据绘图 / 论文写作 / 润色投稿（用户可自定义）"),
+        offset: tool.schema.number().int().min(0).optional().describe("从第几条开始，默认 0"),
         limit: tool.schema.number().int().min(1).max(100).optional().describe("最多返回条数，默认 20"),
       },
       async execute(args) {
         const { library } = loadState();
         const hits = searchResources(library, args);
-        return JSON.stringify({ count: hits.length, results: hits }, null, 2);
+        const total = filterResources(library, args).length;
+        const end = (args.offset || 0) + hits.length;
+        return JSON.stringify({ count: hits.length, total, nextOffset: end < total ? end : null, results: hits }, null, 2);
       },
     }),
 
@@ -68,7 +71,7 @@ export const ResearchLibraryTools = async () => ({
 
     add: tool({
       description:
-        "把链接或分享文本加入科研资源库（Add to research library）。用户分享 GitHub 仓库、Skill、提示词、推特帖子、网页，或粘贴抖音/小红书/B站/微信公众号/知乎的分享口令文本并说「收藏/入库/加到资源库」时用：分享文本放 text 参数（原文整段），会自动解析标题、作者、口令、链接与环节并去重；没有链接的抖音口令不会编造 URL。**只给 GitHub 仓库地址即可，不必提供内容**：入库后自动抓取仓库 description、topics（转为标签）、语言、star 数与 README 摘要，并据此填写用途（summary）与标签；Skill 仓库额外读 SKILL.md 的 name/description（支持子目录）。summary/scenario/tags 若你已了解真实内容可自行填写，否则留空由抓取补全，不要编造。",
+        "把链接或分享文本加入科研资源库（Add to research library）。用户分享 GitHub 仓库、Skill、提示词、推特帖子、网页，或粘贴抖音/小红书/B站/微信公众号/知乎的分享口令文本并说「收藏/入库/加到资源库」时用：分享文本放 text 参数（原文整段），会自动解析标题、作者、口令、链接与环节并去重；没有链接的抖音口令不会编造 URL。**只给 GitHub 仓库地址即可，不必提供内容**：入库后自动抓取仓库 description、topics（单独保存）、语言、star 数与 README 摘要，并据此填写用途（summary）与标签；Skill 仓库额外读 SKILL.md 的 name/description（支持子目录）。summary/scenario/tags 若你已了解真实内容可自行填写，否则留空由抓取补全，不要编造。",
       args: {
         url: tool.schema.string().optional().describe("资源链接（GitHub / X / 抖音 / 小红书 / B站 / 任意网址，可带分享参数）；与 text 至少给一个。GitHub 仓库只给地址即可，内容会自动抓取"),
         text: tool.schema.string().optional().describe("分享文本原文，如抖音「…【标题】长按复制打开抖音…口令」、小红书/B站分享文案；自动解析标题/口令/链接"),
@@ -76,26 +79,29 @@ export const ResearchLibraryTools = async () => ({
         summary: tool.schema.string().optional().describe("一句话用途；GitHub 仓库省略时会自动用仓库描述/README 摘要填充"),
         scenario: tool.schema.string().optional().describe("使用场景，如「写摘要与引言」"),
         prompt: tool.schema.string().optional().describe("提示词正文（类型=提示词时填写，方便在库里一键复制）"),
-        tags: tool.schema.array(tool.schema.string()).optional().describe("标签，如 [\"写作\",\"Skill\"]；GitHub 仓库省略时会自动用仓库 topics 填充"),
+        tags: tool.schema.array(tool.schema.string()).optional().describe("标签，如 [\"写作\",\"Skill\"]；仓库 topics 另存并可检索"),
         collection: tool.schema.string().optional().describe("集合名；不存在会自动新建；省略进「待整理收件箱」（无则未分类）"),
         stage: tool.schema.string().optional().describe("科研环节（拓扑图泳道）：选题调研 / 方案设计 / 实验实现 / 数据绘图 / 论文写作 / 润色投稿；不存在会自动新建；省略时按标签推断"),
         type: tool.schema.string().optional().describe("类型：Skill / 提示词 / GitHub 仓库 / 推特 / 抖音 / 小红书 / B站 / 微信公众号 / 知乎 / 论文 / 笔记 / 其他；省略时推导"),
-        status: tool.schema.string().optional().describe("状态：待评估 / 已收藏 / 在用 / 已弃用"),
+        status: tool.schema.string().optional().describe("状态：已收藏 / 在用 / 已弃用"),
         pinned: tool.schema.boolean().optional().describe("是否置顶"),
       },
       async execute(args) {
         if (!args.url && !args.text) {
           return JSON.stringify({ created: false, error: "url 与 text 至少给一个（分享口令文本放 text）。" }, null, 2);
         }
-        const { library } = loadState();
-        const result = addResource(library, args);
+        // Persist the original text before fetching metadata. No lock during network calls.
+        const { result, stored } = updateStore(library => {
+          const result = addResource(library, args);
+          return { result, stored: result.created ? library.resources[0] : null };
+        });
         if (!result.created) {
           return JSON.stringify({ ...result, message: "库里已有这条，未重复添加。" }, null, 2);
         }
         // Best-effort enrichment: real icon (GitHub avatar / favicon), GitHub
         // stars, SKILL.md name/description. Fallback to an offline brand icon
         // so even network failures show a real logo instead of a letter.
-        const stored = library.resources.find((r) => r.id === result.resource.id);
+        const original = structuredClone(stored);
         let enriched = { changed: [] };
         if (stored) {
           try { enriched = await enrichResource(stored, { timeoutMs: 10000 }); }
@@ -116,7 +122,7 @@ export const ResearchLibraryTools = async () => ({
             language: stored.repoMeta.language || "",
           };
         }
-        saveState(library);
+        result.skippedStale = mergeEnrichment([original], [stored]);
         const extra = result.createdCollection ? `已新建集合「${result.createdCollection}」。` : "";
         return JSON.stringify({ ...result, message: extra + note() }, null, 2);
       },
@@ -136,27 +142,11 @@ export const ResearchLibraryTools = async () => ({
         title: tool.schema.string().optional().describe("提示词标题，默认「科研资源库」"),
       },
       async execute(args) {
-        const { library } = loadState();
-        let ids = null;
-        if (args.scope === "collection" && args.collection) {
-          const col = (library.collections || []).find((c) => c.name === args.collection);
-          ids = col ? library.resources.filter((r) => r.collectionId === col.id).map((r) => r.id) : [];
-        } else if (args.scope === "stage" && args.stage) {
-          const st = (library.stages || []).find((s) => s.name === args.stage);
-          ids = st ? library.resources.filter((r) => r.stage === st.id).map((r) => r.id) : [];
-        } else if (args.scope === "skills") {
-          ids = library.resources.filter((r) => r.type === "Skill").map((r) => r.id);
-        } else if (args.scope === "prompts") {
-          ids = library.resources.filter((r) => r.type === "提示词").map((r) => r.id);
+        if ((args.scope === "stage" || args.scope === "collection") && !args[args.scope]?.trim()) {
+          return JSON.stringify({ error: args.scope === "stage" ? "请指定科研环节 stage" : "请指定集合 collection" });
         }
-        const text = buildAgentPrompt(library, {
-          ids: ids || undefined,
-          includePrompts: args.includePrompts !== false,
-          includeRelations: args.includeRelations !== false,
-          includeUnused: !!args.includeUnused,
-          intro: args.intro || undefined,
-          title: args.title || undefined,
-        });
+        const { library } = loadState();
+        const text = buildAgentPrompt(library, args);
         if (!text) return JSON.stringify({ empty: true, message: "该范围内没有资源可生成提示词。" }, null, 2);
         return JSON.stringify({ prompt: text, chars: text.length }, null, 2);
       },
@@ -175,22 +165,22 @@ export const ResearchLibraryTools = async () => ({
         icon: tool.schema.string().optional().describe("集合图标（一个 emoji 或短文本），create/rename 时用"),
       },
       async execute(args) {
-        const { library } = loadState();
-        let result;
-        if (args.action === "list") {
-          return JSON.stringify(listLibrary(library).collections, null, 2);
-        } else if (args.action === "create") {
-          result = createCollection(library, { name: args.name, description: args.description, color: args.color, icon: args.icon });
-        } else if (args.action === "rename") {
-          result = renameCollection(library, { name: args.name, newName: args.newName, description: args.description, color: args.color, icon: args.icon });
-        } else if (args.action === "delete") {
-          result = deleteCollection(library, { name: args.name });
-        } else if (args.action === "move") {
-          result = moveCollection(library, { name: args.name, direction: args.direction || "up" });
-        }
+        if (args.action === "list") return JSON.stringify(listLibrary(loadState().library).collections, null, 2);
+        const result = updateStore(library => {
+          let result;
+          if (args.action === "create") {
+            result = createCollection(library, { name: args.name, description: args.description, color: args.color, icon: args.icon });
+          } else if (args.action === "rename") {
+            result = renameCollection(library, { name: args.name, newName: args.newName, description: args.description, color: args.color, icon: args.icon });
+          } else if (args.action === "delete") {
+            result = deleteCollection(library, { name: args.name });
+          } else if (args.action === "move") {
+            result = moveCollection(library, { name: args.name, direction: args.direction || "up" });
+          }
+          return result;
+        });
         const ok = result.created || result.updated || result.deleted || result.moved;
         if (!ok) return JSON.stringify(result, null, 2);
-        saveState(library);
         return JSON.stringify({ ...result, message: note() }, null, 2);
       },
     }),
@@ -203,8 +193,9 @@ export const ResearchLibraryTools = async () => ({
       },
       async execute(args) {
         const { library } = loadState();
+        const before = structuredClone(library.resources);
         const result = await refreshIcons(library, { force: !!args.force });
-        saveState(library);
+        result.skippedStale = mergeEnrichment(before, library.resources);
         return JSON.stringify({ ...result, message: note() }, null, 2);
       },
     }),
@@ -220,8 +211,9 @@ export const ResearchLibraryTools = async () => ({
         const { library } = loadState();
         const pending = pendingEnrichResources(library).map((r) => r.id);
         const ids = args.ids || (pending.length ? pending : undefined);
+        const before = structuredClone(library.resources);
         const result = await enrichAll(library, { ids, force: !!args.force, timeoutMs: 10000 });
-        saveState(library);
+        result.skippedStale = mergeEnrichment(before, library.resources);
         return JSON.stringify({
           ...result,
           pendingBefore: pending.length,
@@ -246,7 +238,7 @@ export const ResearchLibraryTools = async () => ({
       args: {
         id: tool.schema.number().int().optional().describe("资源 id（search/list 结果里有）"),
         url: tool.schema.string().optional().describe("或用资源链接定位"),
-        status: tool.schema.string().optional().describe("状态：待评估 / 已收藏 / 在用 / 已弃用"),
+        status: tool.schema.string().optional().describe("状态：已收藏 / 在用 / 已弃用"),
         title: tool.schema.string().optional().describe("新标题"),
         type: tool.schema.string().optional().describe("新类型"),
         pinned: tool.schema.boolean().optional().describe("置顶/取消置顶"),
@@ -260,10 +252,8 @@ export const ResearchLibraryTools = async () => ({
         stage: tool.schema.string().optional().describe("移动到某科研环节（环节名；「未归类」移出；不存在自动新建）"),
       },
       async execute(args) {
-        const { library } = loadState();
-        const result = updateResource(library, args);
+        const result = updateStore(library => updateResource(library, args));
         if (!result.updated) return JSON.stringify(result, null, 2);
-        saveState(library);
         return JSON.stringify({ ...result, message: note() }, null, 2);
       },
     }),
@@ -286,19 +276,20 @@ export const ResearchLibraryTools = async () => ({
         direction: tool.schema.enum(["left", "right"]).optional().describe("move_stage 方向"),
       },
       async execute(args) {
-        const { library } = loadState();
-        if (args.action === "list") return JSON.stringify(listGraph(library), null, 2);
-        let result;
-        if (args.action === "add_edge") result = addEdge(library, args);
-        else if (args.action === "remove_edge") result = removeEdge(library, { id: args.edgeId, from: args.from, to: args.to, kind: args.kind });
-        else if (args.action === "set_stage") result = setStage(library, args);
-        else if (args.action === "create_stage") result = createStage(library, { name: args.stage, color: args.color });
-        else if (args.action === "rename_stage") result = renameStage(library, { name: args.stage, newName: args.newName, color: args.color });
-        else if (args.action === "delete_stage") result = deleteStage(library, { name: args.stage });
-        else if (args.action === "move_stage") result = moveStage(library, { name: args.stage, direction: args.direction || "left" });
+        if (args.action === "list") return JSON.stringify(listGraph(loadState().library), null, 2);
+        const result = updateStore(library => {
+          let result;
+          if (args.action === "add_edge") result = addEdge(library, args);
+          else if (args.action === "remove_edge") result = removeEdge(library, { id: args.edgeId, from: args.from, to: args.to, kind: args.kind });
+          else if (args.action === "set_stage") result = setStage(library, args);
+          else if (args.action === "create_stage") result = createStage(library, { name: args.stage, color: args.color });
+          else if (args.action === "rename_stage") result = renameStage(library, { name: args.stage, newName: args.newName, color: args.color });
+          else if (args.action === "delete_stage") result = deleteStage(library, { name: args.stage });
+          else if (args.action === "move_stage") result = moveStage(library, { name: args.stage, direction: args.direction || "left" });
+          return result;
+        });
         const ok = result.created || result.deleted || result.updated || result.moved;
         if (!ok) return JSON.stringify(result, null, 2);
-        saveState(library);
         return JSON.stringify({ ...result, message: note() }, null, 2);
       },
     }),
