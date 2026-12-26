@@ -14,7 +14,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { join, extname, normalize, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { EDGE_KINDS, loadState, saveState, libraryStats, storeFile, fetchIconsFor } from "./lib.js";
+import { EDGE_KINDS, loadState, savePrefs, commitChanges, listBackups, restoreBackup, libraryStats, storeFile, fetchIconsFor } from "./lib.js";
 import { enrichResources, listModels, organizeGraph, parseEntries, pickModel } from "./ai.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -69,7 +69,7 @@ async function readBody(req) {
   let size = 0;
   for await (const c of req) {
     size += c.length;
-    if (size > MAX_BODY) throw new Error("请求太大");
+    if (size > MAX_BODY) throw Object.assign(new Error("本次提交超过 8 MiB，请分批导入"), { status: 413 });
     chunks.push(c);
   }
   if (!chunks.length) return {};
@@ -189,8 +189,8 @@ export async function startService({ options = {} } = {}) {
 
         if (path === "/api/bootstrap" && req.method === "GET") {
           const state = loadState();
-          const m = await models();
           return send(res, 200, {
+            revision: state.revision,
             port: actualPort,
             version: VERSION,
             file: storeFile(),
@@ -199,39 +199,34 @@ export async function startService({ options = {} } = {}) {
             settings: state.settings || null,
             source: state.source,
             stats: libraryStats(state.library),
-            ai: { models: m.list, error: m.error, model: state.settings?.aiModel || pickModel(m.list, "") },
           });
         }
 
         if (path === "/api/library" && req.method === "GET") {
           const state = loadState();
-          return send(res, 200, { library: state.library, ui: state.ui || null, settings: state.settings || null });
+          if (url.searchParams.get("since") === state.revision) return send(res, 200, { unchanged: true });
+          return send(res, 200, state);
         }
 
         if (path === "/api/library" && (req.method === "PUT" || req.method === "POST")) {
-          const body = await readBody(req);
-          const library = body?.library;
-          if (!library || !Array.isArray(library.resources)) return send(res, 400, { error: "library.resources 必须给" });
-          const ui = body.ui && typeof body.ui === "object" ? body.ui : undefined;
-          let settings = body.settings && typeof body.settings === "object" ? body.settings : undefined;
-          // 页面在拿到模型列表之前可能先存一次（这时 aiModel 还是空），
-          // 空值不能把用户之前选的模型冲掉。
-          if (settings) {
-            const prev = loadState().settings || {};
-            if (!settings.aiModel) settings = { ...settings, aiModel: prev.aiModel || "" };
-            if (settings.aiAuto === undefined) settings.aiAuto = prev.aiAuto;
-            if (settings.aiTimeoutSec === undefined) settings.aiTimeoutSec = prev.aiTimeoutSec;
-          }
-          const where = saveState(library, ui, process.env, settings);
-          return send(res, 200, {
-            ok: true, file: where, savedAt: new Date().toISOString(),
-            counts: { resources: library.resources.length, collections: (library.collections || []).length, edges: (library.edges || []).length },
-          });
+          return send(res, 200, { ok: true, ...commitChanges(await readBody(req)) });
+        }
+
+        if (path === "/api/prefs" && req.method === "POST") {
+          savePrefs(await readBody(req));
+          return send(res, 200, { ok: true });
+        }
+
+        if (path === "/api/backups" && req.method === "GET") {
+          return send(res, 200, listBackups());
+        }
+        if (path === "/api/restore" && req.method === "POST") {
+          return send(res, 200, { ok: true, ...restoreBackup(await readBody(req)) });
         }
 
         if (path === "/api/models" && req.method === "GET") {
           const m = await models(url.searchParams.get("force") === "1");
-          return send(res, 200, m);
+          return send(res, 200, { ...m, model: pickModel(m.list, "") });
         }
 
         // 图标：有完整 URL 抓该站 favicon，GitHub 抓作者头像，抓不到用预设图标兜底。
@@ -343,7 +338,11 @@ export async function startService({ options = {} } = {}) {
       return send(res, 200, data, MIME[extname(file).toLowerCase()] || "application/octet-stream");
     } catch (err) {
       if (res.headersSent) { try { res.end(); } catch { /* 已结束 */ } return; }
-      return send(res, 500, { error: String(err?.message || err) });
+      const body = { error: String(err?.message || err) };
+      for (const key of ["code", "expectedRevision", "actualRevision", "opId"]) {
+        if (err?.[key] !== undefined) body[key] = err[key];
+      }
+      return send(res, err.status || 500, body);
     }
   });
 

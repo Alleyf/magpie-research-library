@@ -1,8 +1,14 @@
 // Core logic for the research-library magpie plugin.
 // No @opencode-ai/plugin import here, so this file is unit-testable with plain node.
-// Single source of truth: options.library inside ~/.config/magpie/plugins.json
-// (the same options the page plugin reads/writes via magpie.options).
-import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from "node:fs";
+// The page and tools share research-library/library.json.
+import { readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  DEFAULT_STAGES, EDGE_KINDS, SHARE_PLATFORMS, canonicalizeUrl, deriveFromUrl, platformForHost,
+  parseShareText, inferStage, stageName, collectionName, filterResources, sortResources,
+} from "./ui/resources.js";
+export * from "./ui/resources.js";
+import { applyChanges } from "./ui/changes.js";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,17 +19,6 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const STATUSES = ["在用", "已收藏", "已弃用"];
 // v0.5.0: 资源类型集中定义，页面与工具共用同一份清单（含新增「提示词」）。
 export const RESOURCE_TYPES = ["Skill", "提示词", "GitHub 仓库", "推特", "抖音", "小红书", "B站", "微信公众号", "知乎", "论文", "笔记", "其他"];
-export const EDGE_KINDS = {
-  flow: "前后衔接", replace: "并列替换", combine: "配合组合", reference: "参考启发",
-};
-export const DEFAULT_STAGES = [
-  { id: "stage-survey", name: "选题调研", order: 0, color: "#3f5a7a" },
-  { id: "stage-design", name: "方案设计", order: 1, color: "#6b5b95" },
-  { id: "stage-experiment", name: "实验实现", order: 2, color: "#4d7a52" },
-  { id: "stage-figure", name: "数据绘图", order: 3, color: "#4d7a74" },
-  { id: "stage-writing", name: "论文写作", order: 4, color: "#8a6d3b" },
-  { id: "stage-polish", name: "润色投稿", order: 5, color: "#a35b32" },
-];
 export const COLLECTION_COLORS = ["#8a6d3b", "#4d7a52", "#3f5a7a", "#7a4d63", "#a35b32", "#4d7a74", "#6b5b95", "#7a7468"];
 
 export function configDir(env = process.env) {
@@ -36,12 +31,25 @@ export function loadSeed() {
   return JSON.parse(readFileSync(join(HERE, "data", "seed.json"), "utf8"));
 }
 
-function readJson(path) {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return null;
+function storeError(message, status = 503, details = {}) {
+  return Object.assign(new Error(message), { status }, details);
+}
+
+// Only ENOENT means first run. A broken file must never be replaced by a seed.
+function readOptional(path) {
+  try { return readFileSync(path); }
+  catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw storeError(`无法读取 ${path}（${err.code}），已停止写入`);
   }
+}
+
+function decode(bytes, path) {
+  try {
+    const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (data && typeof data === "object" && !Array.isArray(data)) return data;
+  } catch { /* show a recovery action instead of a syntax trace */ }
+  throw storeError(`${path} 无法解析，已保护原文件`);
 }
 
 function findEntry(plugins) {
@@ -77,109 +85,320 @@ export function backfillIcons(lib, seed = null) {
   return n;
 }
 
-// v0.7.0: the library lives in its own file — the plugin service serves it, the
-// page writes it through that service, and the agent tools write it here. One
-// file, one truth. magpie's plugins.json (options.library) is only a migration
-// source now: magpie keeps options in memory while running, so writing there
-// while the app is open loses whichever side writes second.
+// v0.7.0: content lives in its own file — the plugin service serves it, the
+// page writes it through that service, and the agent tools write it here. View
+// preferences use a separate sidecar so a preference write cannot replace content.
+// magpie's plugins.json (options.library) is only a migration source now.
 export function storeFile(env = process.env) {
   return join(configDir(env), "research-library", "library.json");
 }
 
+// View preferences have their own file and write path. Legacy embedded ui/settings
+// values remain readable, while new preference writes never rewrite library.json.
+export function prefsFile(env = process.env) {
+  return join(configDir(env), "research-library", "prefs.json");
+}
+
+const versions = new WeakMap();
+const fingerprint = data => createHash("sha256").update(data).digest("hex");
+const serialized = data => JSON.stringify(data, null, 2) + "\n";
+const tables = ["resources", "collections", "stages", "edges"];
+
+function validate(library, legacy = false) {
+  for (const key of tables) {
+    const rows = library?.[key];
+    if (legacy && rows === undefined && key !== "resources") continue;
+    if (!Array.isArray(rows)) throw storeError(`资源库的 ${key} 格式有误，已停止写入`, 422);
+    const ids = new Set();
+    for (const row of rows) {
+      const id = row?.id;
+      const valid = key === "resources" || key === "collections"
+        ? Number.isSafeInteger(id) : (typeof id === "string" && id.length) || Number.isSafeInteger(id);
+      if (!valid || ids.has(id)) throw storeError(`${key} 包含无效或重复 ID，已停止写入`, 422);
+      ids.add(id);
+    }
+  }
+  if (legacy) return;
+  const ids = key => new Set(library[key].map(x => x.id));
+  const resources = ids("resources"), stages = ids("stages"), collections = ids("collections");
+  if (library.edges.some(e => !resources.has(e.from) || !resources.has(e.to) || e.from === e.to || !Object.hasOwn(EDGE_KINDS, e.kind)) ||
+      library.resources.some(r => (r.stage != null && !stages.has(r.stage)) ||
+        (r.collectionId != null && !collections.has(r.collectionId)))) {
+    throw storeError("资源引用的集合、环节或关系已变化，请核对后再保存", 409);
+  }
+}
+
+function unpack(bytes, path) {
+  const data = decode(bytes, path);
+  const record = Object.hasOwn(data, "library") ? data : { library: data };
+  validate(record.library, true);
+  return record;
+}
+
+function readPrefs(env) {
+  const path = prefsFile(env);
+  const bytes = readOptional(path);
+  if (!bytes) return null;
+  const data = decode(bytes, path);
+  return { ui: data.ui || null, settings: data.settings || null };
+}
+
 function readStore(env) {
-  const hit = readJson(storeFile(env));
-  if (hit && hit.library && Array.isArray(hit.library.resources)) {
-    return { library: hit.library, ui: hit.ui || null, settings: hit.settings || null };
-  }
-  // tolerate a bare library file (hand-edited, or exported by hand)
-  if (hit && Array.isArray(hit.resources)) return { library: hit, ui: null, settings: null };
-  return null;
-}
+  const prefs = readPrefs(env);
+  const path = storeFile(env);
+  const bytes = readOptional(path);
+  if (bytes) return { record: unpack(bytes, path), bytes, source: "library.json", prefs };
 
-// Returns { library, ui, settings, source } where source is
-// "library.json" | "plugins.json" (migrated) | "fallback-file" | "seed".
-export function loadState(env = process.env) {
   const dir = configDir(env);
-  const own = readStore(env);
-  if (own) {
-    const library = normalize(own.library);
-    migrateLibrary(library);
-    backfillIcons(library);
-    return { library, ui: own.ui, settings: own.settings, source: "library.json" };
+  const pluginsPath = join(dir, "plugins.json");
+  const plugins = readOptional(pluginsPath);
+  const entry = plugins && findEntry(decode(plugins, pluginsPath).plugins);
+  if (entry?.options?.library != null) {
+    const { library, ui, settings } = entry.options;
+    validate(library, true);
+    return { record: { library, ui, settings }, source: "plugins.json", prefs };
   }
-  const pluginsFile = readJson(join(dir, "plugins.json"));
-  const entry = pluginsFile ? findEntry(pluginsFile.plugins) : null;
-  if (entry?.options?.library?.resources) {
-    const library = normalize(entry.options.library);
-    migrateLibrary(library);
-    backfillIcons(library);
-    const ui = entry.options.ui || null;
-    const settings = entry.options.settings || null;
-    // migrate once, in place: from now on the plugin owns this file
-    try { saveState(library, ui, env, settings); } catch { /* read-only disk: keep serving */ }
-    return { library, ui, settings, source: "plugins.json" };
-  }
-  const fallback = readJson(join(dir, "research-library.json"));
-  if (fallback?.resources) {
-    const library = normalize(fallback);
-    migrateLibrary(library);
-    backfillIcons(library);
-    return { library, ui: null, settings: null, source: "fallback-file" };
-  }
-  return { library: loadSeed(), ui: null, settings: null, source: "seed" };
+  const fallback = join(dir, "research-library.json");
+  const legacy = readOptional(fallback);
+  if (legacy) return { record: unpack(legacy, fallback), source: "fallback-file", prefs };
+  return { record: { library: loadSeed() }, source: "seed", prefs };
 }
 
-// Writes library (and optional ui / settings) back. Returns the store file name.
-// `saveState(library)` still works; the second argument may also be an env object.
+function view({ record, source, prefs }) {
+  const revision = fingerprint(JSON.stringify(record.library));
+  const library = normalize(record.library);
+  migrateLibrary(library);
+  backfillIcons(library);
+  versions.set(library, revision);
+  return {
+    library, source, revision,
+    ui: prefs?.ui ?? record.ui ?? null,
+    settings: prefs?.settings ?? record.settings ?? null,
+  };
+}
+
+// All writers (including prefs, tools and recovery) take the same short lock.
+// Never wait for network operations inside the critical section.
+function withStoreLock(env, action) {
+  const file = storeFile(env);
+  mkdirSync(dirname(file), { recursive: true });
+  const lock = file + ".lock";
+  const until = Date.now() + 1500;
+  for (;;) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: "wx" });
+      break;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      if (Date.now() >= until) throw storeError(`资源库正被占用，请重试。若进程异常退出，请检查 ${lock}`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    }
+  }
+  try { return action(file); }
+  finally { unlinkSync(lock); }
+}
+
+function atomicWrite(path, data) {
+  const tmp = path + ".tmp-" + randomUUID();
+  try {
+    writeFileSync(tmp, data, { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { /* best effort */ }
+    throw err;
+  }
+}
+
+function backupNames(file) {
+  try {
+    return readdirSync(join(dirname(file), "backups"))
+      .filter(n => /^library-\d+-[a-f0-9-]+\.json$/.test(n)).sort().reverse();
+  } catch (err) {
+    if (err.code === "ENOENT") return [];
+    throw err;
+  }
+}
+
+function snapshot(file, bytes) {
+  if (!bytes) return;
+  const dir = join(dirname(file), "backups");
+  mkdirSync(dir, { recursive: true });
+  atomicWrite(join(dir, `library-${Date.now()}-${randomUUID()}.json`), bytes);
+  for (const name of backupNames(file).slice(10)) {
+    try { unlinkSync(join(dir, name)); } catch { /* a retained backup is harmless */ }
+  }
+}
+
+function persist(file, prev, library, options = {}) {
+  validate(library);
+  const revision = fingerprint(JSON.stringify(library));
+  const record = {
+    ...prev.record, version: 1, savedAt: new Date().toISOString(), revision, library,
+    ui: options.ui ?? prev.record.ui ?? null,
+    settings: options.settings ?? prev.record.settings ?? null,
+  };
+  if (options.opId) record.recentOps = [...(prev.record.recentOps || []), { id: options.opId, revision }].slice(-32);
+  if (options.backup !== false) snapshot(file, prev.bytes);
+  atomicWrite(file, serialized(record));
+  versions.set(library, revision);
+  return { revision, savedAt: record.savedAt, ...(options.opId ? { opId: options.opId } : {}) };
+}
+
+export function loadState(env = process.env) {
+  const current = readStore(env);
+  if (current.bytes) return view(current);
+  // Initialize once. Re-read after locking in case another process won the race.
+  return withStoreLock(env, file => {
+    const first = readStore(env);
+    const state = view(first);
+    if (!first.bytes) state.revision = persist(file, first, state.library).revision;
+    return state;
+  });
+}
+
+function requireRevision(actual, expected, opId) {
+  if (!expected || expected !== actual) {
+    throw storeError("资源库已更新，请核对最新内容后重试", 409, {
+      code: "REVISION_CONFLICT", expectedRevision: expected || null, actualRevision: actual, opId: opId || null,
+    });
+  }
+}
+
+function isWriteOptions(value) {
+  return !!value && typeof value === "object" &&
+    (Object.hasOwn(value, "revision") || Object.hasOwn(value, "opId"));
+}
+
+function writeArgs(envOrOptions, optionsOrEnv) {
+  if (isWriteOptions(envOrOptions)) {
+    return { env: optionsOrEnv || process.env, options: envOrOptions };
+  }
+  return { env: envOrOptions || process.env, options: isWriteOptions(optionsOrEnv) ? optionsOrEnv : {} };
+}
+
+function writePrefs(env, prev, patch) {
+  const base = prev.prefs || {};
+  const ui = { ...(base.ui ?? prev.record.ui ?? {}), ...(patch.ui || {}) };
+  const settings = { ...(base.settings ?? prev.record.settings ?? {}), ...(patch.settings || {}) };
+  atomicWrite(prefsFile(env), serialized({ version: 1, ui, settings }));
+  return settings;
+}
+
+// For local callers holding an object returned by loadState.
 export function saveState(library, ui, env = process.env, settings) {
-  if (typeof ui === "string" || (ui && typeof ui === "object" && (ui.HOME || ui.XDG_CONFIG_HOME) && !ui.mode && !ui.view && !ui.sort)) {
-    // called as saveState(library, env)
+  if (ui && (ui.HOME || ui.XDG_CONFIG_HOME || ui.MAGPIE_RESEARCH_LIBRARY_CONFIG_DIR)) {
     env = ui;
     ui = undefined;
   }
-  backfillIcons(library);
-  const file = storeFile(env);
-  mkdirSync(dirname(file), { recursive: true });
-  let prev = {};
-  try { prev = readJson(file) || {}; } catch { prev = {}; }
-  const next = {
-    ...prev,
-    version: 1,
-    savedAt: new Date().toISOString(),
-    library,
-    ui: ui === undefined ? (prev.ui || null) : ui,
-    settings: settings === undefined ? (prev.settings || null) : settings,
-  };
-  atomicWrite(file, JSON.stringify(next, null, 2) + "\n");
-  return "library.json";
+  return withStoreLock(env, file => {
+    const prev = readStore(env);
+    if (prev.bytes || prev.source !== "seed") requireRevision(view(prev).revision, versions.get(library));
+    persist(file, prev, library);
+    if (ui !== undefined || settings !== undefined) writePrefs(env, prev, { ui, settings });
+    return "library.json";
+  });
 }
 
-// Reading just the small preference blob (ui + ai settings) without touching
-// the library: the service stores the AI model choice there.
+// Apply synchronous tool changes to the latest state. Optional revision/opId
+// options make this an optimistic, idempotent write for callers with a snapshot.
+export function updateStore(change, envOrOptions = process.env, optionsOrEnv) {
+  const { env, options } = writeArgs(envOrOptions, optionsOrEnv);
+  if (options.opId != null && (typeof options.opId !== "string" || !options.opId))
+    throw storeError("opId 必须是非空字符串", 400);
+  return withStoreLock(env, file => {
+    const prev = readStore(env);
+    const current = view(prev);
+    const replay = options.opId && prev.record.recentOps?.find(op => op.id === options.opId);
+    if (replay) return { duplicate: true, revision: replay.revision };
+    if (Object.hasOwn(options, "revision")) requireRevision(current.revision, options.revision, options.opId);
+    const before = JSON.stringify(current.library);
+    const result = change(current.library);
+    if (result?.then) throw new Error("库内写入必须同步完成");
+    const changed = before !== JSON.stringify(current.library);
+    if (changed || options.opId) {
+      persist(file, prev, current.library, { opId: options.opId, backup: changed });
+    }
+    return result;
+  });
+}
+
+// Delayed fetches must not undo edits made while the network was busy.
+export function mergeEnrichment(before, after, env = process.env) {
+  const originals = new Map(before.map(r => [r.id, r]));
+  return updateStore(library => {
+    let skipped = 0;
+    const current = new Map(library.resources.map(r => [r.id, r]));
+    for (const r of after) {
+      const prev = originals.get(r.id), row = current.get(r.id);
+      const fields = Object.keys(r).filter(k => JSON.stringify(prev[k]) !== JSON.stringify(r[k]));
+      if (!fields.length) continue;
+      if (!row || row.uid !== prev.uid || row.url !== prev.url || row.type !== prev.type ||
+          fields.some(k => JSON.stringify(row[k]) !== JSON.stringify(prev[k]))) {
+        skipped++;
+        continue;
+      }
+      for (const k of fields) row[k] = r[k];
+    }
+    return skipped;
+  }, env);
+}
+
+export function commitChanges({ revision, opId, changes, replace }, env = process.env) {
+  if (!opId || typeof opId !== "string" || !changes || typeof changes !== "object")
+    throw storeError("请重新打开页面后保存，缺少变更信息", 400);
+  return withStoreLock(env, file => {
+    const prev = readStore(env);
+    const current = view(prev);
+    const replay = prev.record.recentOps?.find(op => op.id === opId);
+    if (replay) return { duplicate: true, revision: replay.revision, opId };
+    requireRevision(current.revision, revision, opId);
+    let library;
+    try { library = replace ? changes : applyChanges(current.library, changes); }
+    catch (err) { throw storeError("变更格式无效：" + err.message, 422); }
+    return persist(file, prev, library, { opId });
+  });
+}
+
 export function loadPrefs(env = process.env) {
-  const hit = readStore(env);
-  return { ui: hit?.ui || null, settings: hit?.settings || null };
+  const { ui, settings } = loadState(env);
+  return { ui, settings };
 }
 
-export function savePrefs(patch, env = process.env) {
+export function savePrefs(patch = {}, env = process.env) {
+  if (!patch || typeof patch !== "object") throw storeError("偏好格式无效", 400);
+  return withStoreLock(env, () => {
+    const prev = readStore(env);
+    // Preferences use prefs.json and never touch library.json or its revision.
+    return writePrefs(env, prev, patch);
+  });
+}
+
+export function listBackups(env = process.env) {
   const file = storeFile(env);
-  mkdirSync(dirname(file), { recursive: true });
-  let prev = {};
-  try { prev = readJson(file) || {}; } catch { prev = {}; }
-  const next = {
-    ...prev,
-    version: 1,
-    ui: patch.ui === undefined ? (prev.ui || null) : patch.ui,
-    settings: { ...(prev.settings || {}), ...(patch.settings || {}) },
-  };
-  atomicWrite(file, JSON.stringify(next, null, 2) + "\n");
-  return next.settings;
+  const current = readOptional(file);
+  const backups = [];
+  for (const name of backupNames(file)) {
+    const path = join(dirname(file), "backups", name);
+    try {
+      const { library } = unpack(readOptional(path), path);
+      backups.push({ name, time: Number(name.split("-")[1]), resources: library.resources.length, edges: library.edges?.length || 0 });
+    } catch { /* keep invalid backups on disk, but never offer them for restore */ }
+  }
+  return { token: current ? fingerprint(current) : "missing", backups };
 }
 
-function atomicWrite(path, text) {
-  const tmp = path + ".tmp-" + process.pid;
-  writeFileSync(tmp, text, "utf8");
-  renameSync(tmp, path);
+export function restoreBackup({ token, name }, env = process.env) {
+  return withStoreLock(env, file => {
+    const bytes = readOptional(file);
+    requireRevision(bytes ? fingerprint(bytes) : "missing", token);
+    if (!backupNames(file).includes(name)) throw storeError("该备份已不可用，请刷新", 404);
+    const path = join(dirname(file), "backups", name);
+    const record = unpack(readOptional(path), path);
+    const { library } = view({ record, source: "backup" });
+    // Keep a byte-for-byte copy even if the current file cannot be parsed.
+    if (bytes) atomicWrite(file + ".before-restore-" + randomUUID(), bytes);
+    return persist(file, { record: { ...record, recentOps: [] } }, library);
+  });
 }
 
 export function normalize(lib) {
@@ -189,6 +408,7 @@ export function normalize(lib) {
   }));
   const resources = (Array.isArray(lib?.resources) ? lib.resources : []).map((r) => ({
     ...r,
+    uid: r.uid || "legacy-" + r.id + "-" + (r.createdAt || ""),
     collectionId: r.collectionId ?? null,
     stage: r.stage ?? null,
     nodeOrder: typeof r.nodeOrder === "number" ? r.nodeOrder : null,
@@ -251,7 +471,7 @@ export function migrateLibrary(lib, seed = null) {
   }
   for (const r of lib.resources) {
     if (r.stage && !stageIds.has(r.stage)) { r.stage = null; changed++; }
-    if (!r.stage) {
+    if (!r.stage && !r.stageCleared) {
       const fromSeed = (r.url && seedStageByUrl.get(canonicalizeUrl(r.url))) || seedStageById.get(r.id);
       const inferred = (fromSeed && stageIds.has(fromSeed)) ? fromSeed : inferStage(lib, r);
       if (inferred) { r.stage = inferred; changed++; }
@@ -300,30 +520,6 @@ export function dedupeEdges(edges) {
   });
 }
 
-// Guess a workflow stage from tags/title when migrating or adding.
-export function inferStage(lib, r) {
-  const text = [...(r.tags || []), r.title || "", r.summary || ""].join(" ");
-  const rules = [
-    [/绘图|matplotlib|示意图|配图|矢量/, "数据绘图"],
-    [/润色|降AIGC|投稿|审稿回复/, "润色投稿"],
-    [/论文|成稿|写作|摘要|引言|最佳论文/, "论文写作"],
-    [/科研方法|导师|文献|选题|调研/, "选题调研"],
-    [/实验|训练|代码|复现|环境/, "实验实现"],
-    [/方案|设计|方法/, "方案设计"],
-  ];
-  for (const [re, name] of rules) {
-    if (re.test(text)) {
-      const st = (lib.stages || []).find((x) => x.name === name);
-      if (st) return st.id;
-    }
-  }
-  return null;
-}
-
-export function stageName(lib, id) {
-  return (lib.stages || []).find((x) => x.id === id)?.name || "未归类";
-}
-
 function resolveStage(lib, input, { create = true } = {}) {
   if (input === undefined || input === null || input === "" || input === "未归类") {
     return { stage: null, createdStage: null };
@@ -337,194 +533,6 @@ function resolveStage(lib, input, { create = true } = {}) {
   return { stage: null, createdStage: null };
 }
 
-// --- URL handling -----------------------------------------------------------
-
-export function canonicalizeUrl(raw) {
-  let s = String(raw || "").trim();
-  // Accept pasted share text: take the first URL-looking token.
-  const m = s.match(/https?:\/\/[^\s"'<>]+/);
-  if (m) s = m[0];
-  if (!/^https?:\/\//i.test(s)) s = "https://" + s;
-  let u;
-  try {
-    u = new URL(s);
-  } catch {
-    return s;
-  }
-  u.protocol = "https:";
-  u.hash = "";
-  const host = u.hostname.toLowerCase().replace(/^www\./, "");
-  u.hostname = host;
-  // Drop tracking params.
-  for (const k of [...u.searchParams.keys()]) {
-    if (/^(utm_|s$|t$|a$|ref|fbclid|gclid|si$|feature$|spm|share|from|is_from|vd_source|seid|share_source|share_medium|share_plat|share_tag|share_session_id|tt_from|u_code|did|iid|with_sec_did|sec_uid|previous_page)/i.test(k)) u.searchParams.delete(k);
-  }
-  if (host === "github.com") {
-    const parts = u.pathname.split("/").filter(Boolean);
-    if (parts.length >= 2) {
-      u.pathname = "/" + parts[0] + "/" + parts[1].replace(/\.git$/, "");
-      u.search = "";
-    }
-  }
-  if (host === "x.com" || host === "twitter.com" || host === "mobile.twitter.com") {
-    u.hostname = "x.com";
-    u.pathname = u.pathname.replace(/\/(photo|video)\/\d+$/, "");
-    u.search = "";
-  }
-  if (["v.douyin.com", "douyin.com", "xhslink.com", "xiaohongshu.com", "b23.tv"].includes(host)) {
-    u.search = "";
-  }
-  if (host === "bilibili.com" || host.endsWith(".bilibili.com")) {
-    u.hostname = "bilibili.com";
-    if (!/^\/video\//.test(u.pathname)) u.search = "";
-    else { for (const k of [...u.searchParams.keys()]) if (k !== "p") u.searchParams.delete(k); }
-  }
-  if (host === "mp.weixin.qq.com") {
-    for (const k of [...u.searchParams.keys()]) {
-      if (!["__biz", "mid", "idx", "sn"].includes(k)) u.searchParams.delete(k);
-    }
-  }
-  if (host === "zhihu.com" || host.endsWith(".zhihu.com")) u.search = "";
-  if (host === "arxiv.org") {
-    u.pathname = u.pathname.replace(/^\/pdf\//, "/abs/").replace(/\.pdf$/, "");
-    u.search = "";
-  }
-  let out = u.toString();
-  if (out.endsWith("/") && u.pathname !== "/") out = out.slice(0, -1);
-  return out;
-}
-
-export function deriveFromUrl(url) {
-  let u;
-  try {
-    u = new URL(url);
-  } catch {
-    return { title: url, type: "其他", source: "" };
-  }
-  const host = u.hostname.toLowerCase();
-  const parts = u.pathname.split("/").filter(Boolean);
-  if (host === "github.com" && parts.length >= 2) {
-    const [owner, repo] = parts;
-    const type = /skill/i.test(repo) ? "Skill" : "GitHub 仓库";
-    return { title: repo, type, source: "GitHub · " + owner };
-  }
-  if (host === "x.com" || host === "twitter.com") {
-    const handle = parts[0] || "";
-    if (parts[1] === "status" && parts[2]) {
-      return { title: `@${handle} 的帖子`, type: "推特", source: "推特 / X", tags: ["推特", handle] };
-    }
-    return { title: `@${handle}`, type: "推特", source: "推特 / X", tags: ["推特", handle] };
-  }
-  if (host === "arxiv.org" && parts.length >= 2) {
-    return { title: "arXiv:" + parts[1], type: "论文", source: "arXiv", tags: ["论文"] };
-  }
-  const plat = platformForHost(host);
-  if (plat) return { title: plat.name + "分享", type: plat.type, source: plat.name, tags: [plat.type] };
-  return { title: host + (u.pathname !== "/" ? u.pathname : ""), type: "其他", source: host };
-}
-
-
-// --- Chinese social share text （抖音/小红书/B站/微信公众号/知乎） --------------
-// Share text often has NO usable URL, only a 口令 code: never fabricate a URL
-// from the code. Title comes from 【...】, hashtags become tags.
-export const SHARE_PLATFORMS = [
-  { type: "抖音", name: "抖音", hosts: ["v.douyin.com", "douyin.com"], keywords: /抖音/, favicon: "https://www.douyin.com/favicon.ico" },
-  { type: "小红书", name: "小红书", hosts: ["xhslink.com", "xiaohongshu.com"], keywords: /小红书|RED/, favicon: "https://www.xiaohongshu.com/favicon.ico" },
-  { type: "B站", name: "B站", hosts: ["b23.tv", "bilibili.com"], keywords: /哔哩哔哩|bilibili|B站/i, favicon: "https://www.bilibili.com/favicon.ico" },
-  { type: "微信公众号", name: "微信公众号", hosts: ["mp.weixin.qq.com"], keywords: /微信公众号|公众号/, favicon: "https://mp.weixin.qq.com/favicon.ico" },
-  { type: "知乎", name: "知乎", hosts: ["zhihu.com"], keywords: /知乎/, favicon: "https://www.zhihu.com/favicon.ico" },
-];
-export function platformForHost(host) {
-  const h = String(host || "").toLowerCase().replace(/^www\./, "");
-  return SHARE_PLATFORMS.find((p) => p.hosts.some((x) => h === x || h.endsWith("." + x))) || null;
-}
-function extractUrls(text) {
-  return [...String(text).matchAll(/https?:\/\/[^\s"'<>【】]+/g)]
-    .map((m) => m[0].replace(/[，。；、）)】]+$/, ""));
-}
-function cleanShareCode(tok) {
-  return String(tok || "").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
-}
-function extractShareCode(text, platform) {
-  const explicit = text.match(/(?:分享)?口令[:：]?\s*([^\s，。；]+)/);
-  if (explicit) return cleanShareCode(explicit[1]);
-  // Code usually trails the boilerplate: 「…即可阅读文章 ŠŠtGWFyLKVpc9︽︽」
-  const after = text.match(/(?:阅读文章|观看视频|查看作品|打开抖音|打开小红书|即可阅读|复制打开)[^A-Za-z0-9\u00C0-\u024F]*([A-Za-z0-9\u00C0-\u024F]{6,})/);
-  if (after && platform.type === "抖音") {
-    // include leading decorative latin-extended chars of the token
-    const tail = text.slice(text.indexOf(after[1]));
-    const tok = tail.match(/^[^\s，。；]+/);
-    if (tok) return cleanShareCode(tok[0]);
-  }
-  const tokens = text.split(/\s+/).map(cleanShareCode)
-    .filter((t) => t.length >= 8 && /[A-Za-z]/.test(t) && /\d/.test(t) && !/https?|douyin|xhslink|b23|bilibili|zhihu|weixin/i.test(t));
-  tokens.sort((a, b) => b.length - a.length);
-  return tokens[0] || "";
-}
-// Returns a resource draft or null when text isn't recognisable share text.
-// draft.stage is a stage NAME (addResource resolves it); draft.collection is
-// 「待整理收件箱」 when that collection exists (or lib unknown), else null.
-export function parseShareText(text, lib = null) {
-  const raw = String(text || "").trim();
-  if (!raw) return null;
-  const urls = extractUrls(raw);
-  let platform = null, url = "";
-  for (const u of urls) {
-    try {
-      const p = platformForHost(new URL(u).hostname);
-      if (p) { platform = p; url = canonicalizeUrl(u); break; }
-    } catch { /* ignore */ }
-  }
-  if (!platform) {
-    platform = SHARE_PLATFORMS.find((p) => p.keywords.test(raw) &&
-      (/【[^】]+】/.test(raw) || /复制|长按|打开|分享/.test(raw))) || null;
-  }
-  if (!platform) return null;
-  if (!url && urls.length && platform.keywords.test(raw)) url = canonicalizeUrl(urls[0]);
-
-  let title = "", author = "";
-  const bracket = raw.match(/【([^】]+)】/);
-  if (bracket) {
-    const inner = bracket[1].trim();
-    const authorMatch = inner.match(/^(.+?)(?:的作品|的视频|的笔记|发布的作品|发布的视频)$/);
-    if (authorMatch) {
-      author = authorMatch[1].trim();
-      const rest = raw.slice(bracket.index + bracket[0].length)
-        .replace(/https?:\/\/[^\s"'<>]+/g, " ")
-        .replace(/#[^\s#]+/g, " ")
-        .replace(/(?:复制|长按)?打开(?:抖音|小红书|哔哩哔哩|B站|知乎)[^，。；]*/g, " ")
-        .replace(/复制此链接.*$/, " ").replace(/长按复制.*$/, " ")
-        .trim().replace(/\s+/g, " ");
-      title = rest.split(/[，。；]/)[0].trim();
-    } else {
-      title = inner;
-    }
-  }
-  if (!title && url) title = deriveFromUrl(url).title;
-  if (!title) title = platform.name + "分享";
-  const hashtags = [...raw.matchAll(/#([^\s#，。；【】]+)/g)].map((m) => m[1]);
-  const tags = [...new Set([platform.type, ...hashtags])];
-  const shareCode = extractShareCode(raw, platform);
-  const dateFrag = (raw.match(/\d{1,2}\/\d{1,2}\s*:?\d{1,2}(?::\d{2})?\s*[ap]m/i) ||
-    raw.match(/\d{1,2}月\d{1,2}日/) || [])[0] || "";
-  const notes = [
-    shareCode ? "分享口令：" + shareCode : "",
-    author ? "作者：" + author : "",
-    dateFrag ? "分享时间：" + dateFrag.replace(/\s+/g, " ") : "",
-    "原文：" + raw,
-  ].filter(Boolean).join("\n");
-  const stageLib = lib?.stages?.length ? lib : { stages: DEFAULT_STAGES };
-  const stageId = inferStage(stageLib, { tags, title, summary: "" });
-  const inbox = lib ? lib.collections.find((c) => c.name.includes("收件箱")) : { name: "待整理收件箱" };
-  return {
-    title, type: platform.type,
-    source: author ? platform.name + " · " + author : platform.name,
-    author, url, tags, notes, summary: "", shareCode,
-    status: "",
-    stage: stageId ? stageName(stageLib, stageId) : null,
-    collection: inbox ? inbox.name : null,
-  };
-}
 export function findDuplicate(lib, { url = "", shareCode = "", type = "", title = "" } = {}) {
   if (url) {
     const cu = canonicalizeUrl(url);
@@ -535,17 +543,13 @@ export function findDuplicate(lib, { url = "", shareCode = "", type = "", title 
     const hit = lib.resources.find((r) => r.shareCode && r.shareCode === shareCode);
     if (hit) return hit;
   }
-  if (type && title) {
+  if (!url && !shareCode && type && title) {
     return lib.resources.find((r) => r.type === type && r.title === title) || null;
   }
   return null;
 }
 
 // --- Operations -------------------------------------------------------------
-
-function collectionName(lib, id) {
-  return lib.collections.find((c) => c.id === id)?.name || "未分类";
-}
 
 function publicView(lib, r) {
   return {
@@ -566,65 +570,10 @@ function publicView(lib, r) {
   };
 }
 
-// Search syntax: plain keywords (AND) plus tag: type: status: collection:
-// pinned:yes filters. Chinese colon ： also accepted.
-export function parseQuery(query = "") {
-  const out = { terms: [], tag: "", type: "", status: "", collection: "", stage: "", pinned: null };
-  for (const tok of String(query).trim().split(/\s+/).filter(Boolean)) {
-    const m = tok.match(/^(tag|type|status|collection|stage|pinned)[:：](.+)$/i);
-    if (!m) { out.terms.push(tok.toLowerCase()); continue; }
-    const [, k, v] = m;
-    if (k.toLowerCase() === "pinned") out.pinned = /^(yes|true|1|是)$/i.test(v);
-    else out[k.toLowerCase()] = v;
-  }
-  return out;
-}
-
-export function filterResources(lib, { query = "", collection = "", collectionId, type = "", status = "", tag = "", stage = "", pinned = null } = {}) {
-  const pq = parseQuery(query);
-  const wantCollection = collection || pq.collection;
-  const wantType = type || pq.type;
-  const wantStatus = status || pq.status;
-  const wantTag = tag || pq.tag;
-  const wantPinned = pinned !== null && pinned !== undefined ? pinned : pq.pinned;
-  const wantStage = stage || pq.stage;
-  return lib.resources.filter((r) => {
-    if (collectionId !== undefined && collectionId !== null && collectionId !== "" &&
-        r.collectionId !== collectionId) return false;
-    if (wantCollection && collectionName(lib, r.collectionId) !== wantCollection) return false;
-    if (wantType && r.type !== wantType) return false;
-    if (wantStatus && r.status !== wantStatus) return false;
-    if (wantTag && !(r.tags || []).includes(wantTag)) return false;
-    if (wantPinned !== null && !!r.pinned !== wantPinned) return false;
-    if (wantStage && stageName(lib, r.stage) !== wantStage) return false;
-    if (!pq.terms.length) return true;
-    const hay = [r.title, r.summary, r.scenario, r.source, r.url, r.type, r.status, r.shareCode || "", r.notes || "",
-      r.prompt || "", r.skillName || "",
-      collectionName(lib, r.collectionId), stageName(lib, r.stage), ...(r.tags || []),
-      ...(r.repoTopics || [])].join(" ").toLowerCase();
-    return pq.terms.every((t) => hay.includes(t));
-  });
-}
-
-export const SORTS = ["recent", "used", "rating", "title", "useCount", "stars"];
-export function sortResources(list, sort = "recent") {
-  const by = {
-    recent: (a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")) || b.id - a.id,
-    used: (a, b) => String(b.lastUsedAt || "").localeCompare(String(a.lastUsedAt || "")),
-    rating: (a, b) => (b.rating || 0) - (a.rating || 0),
-    title: (a, b) => String(a.title).localeCompare(String(b.title), "zh"),
-    useCount: (a, b) => (b.useCount || 0) - (a.useCount || 0),
-    // star 多的在前；没有 star 的资源（提示词、笔记、非 GitHub 链接）排最后
-    stars: (a, b) => (b.stars == null ? -1 : b.stars) - (a.stars == null ? -1 : a.stars) ||
-      String(a.title).localeCompare(String(b.title), "zh"),
-  }[sort] || (() => 0);
-  return [...list].sort((a, b) => (!!b.pinned - !!a.pinned) || by(a, b));
-}
-
 export function searchResources(lib, opts = {}) {
-  const { limit = 20, sort = "recent" } = opts;
+  const { limit = 20, sort = "recent", offset = 0 } = opts;
   return sortResources(filterResources(lib, opts), sort)
-    .slice(0, Math.max(1, limit)).map((r) => publicView(lib, r));
+    .slice(offset, offset + Math.max(1, limit)).map((r) => publicView(lib, r));
 }
 
 export function listLibrary(lib, { collection = "" } = {}) {
@@ -691,13 +640,17 @@ function resolveCollection(lib, input, { create = true } = {}) {
 export function addResource(lib, input) {
   // Chinese social share text （抖音口令 etc.): parse first, explicit fields win.
   if (input.text) {
-    const draft = parseShareText(input.text, lib);
+    const explicitText = input.type === "提示词" || input.type === "笔记";
+    if (!explicitText && !input.url && /^https?:\/\/\S+$/i.test(input.text.trim())) {
+      input = { ...input, url: input.text.trim() };
+    }
+    const draft = explicitText ? null : parseShareText(input.text, lib);
     if (draft) input = { ...draft, ...Object.fromEntries(
-      Object.entries(input).filter(([, v]) => v !== undefined && v !== "")) };
-    else if (!input.url && !input.title) {
+      Object.entries(input).filter(([key, v]) => v !== undefined && (v !== "" || key === "collection"))) };
+    else if (!input.url || explicitText) {
       const isPrompt = input.type === "提示词";
       input = { ...input,
-        title: String(input.text).trim().slice(0, 80),
+        title: input.title || String(input.text).trim().slice(0, 80),
         type: input.type || "笔记",
         notes: isPrompt ? (input.notes || "") : (input.notes || String(input.text)),
         prompt: isPrompt ? (input.prompt || String(input.text)) : (input.prompt || "") };
@@ -722,6 +675,7 @@ export function addResource(lib, input) {
   const now = new Date().toISOString();
   let { stage, createdStage } = resolveStage(lib, input.stage);
   const resource = {
+    uid: randomUUID(),
     id: lib.resources.reduce((mx, r) => Math.max(mx, r.id || 0), 0) + 1,
     title: input.title || derived.title || "未命名笔记",
     type: input.type || derived.type,
@@ -736,7 +690,8 @@ export function addResource(lib, input) {
     stars: typeof input.stars === "number" ? input.stars : null, starsAt: null,
     skillName: input.skillName || "", metaAt: null,
     icon: input.icon || "", pinned: !!input.pinned,
-    stage: stage ?? inferStage(lib, { tags: input.tags?.length ? input.tags : derived.tags || [], title: input.title || derived.title, summary: input.summary || "" }),
+    stageCleared: input.stage === "未归类",
+    stage: input.stage === "未归类" ? null : stage ?? inferStage(lib, { tags: input.tags?.length ? input.tags : derived.tags || [], title: input.title || derived.title, summary: input.summary || "" }),
     nodeOrder: null,
     useCount: 0, lastUsedAt: null, createdAt: now, updatedAt: now,
   };
@@ -768,6 +723,7 @@ export function updateResource(lib, input) {
   }
   if (input.stage !== undefined) {
     ({ stage: r.stage, createdStage } = resolveStage(lib, input.stage));
+    r.stageCleared = !r.stage;
   }
   r.updatedAt = new Date().toISOString();
   return { updated: true, createdCollection, createdStage, resource: publicView(lib, r) };
@@ -827,34 +783,6 @@ export function restoreResources(lib, removed, removedEdges = []) {
 
 // Each non-empty line -> one entry. URL lines derive title/type/source;
 // plain lines become notes. Marks duplicates against lib when given.
-export function parsePaste(text, lib = null) {
-  const rawText = String(text || "");
-  const lines = rawText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  // A single share blob (may span lines) parses as one entry.
-  const whole = lines.length > 1 ? parseShareText(rawText, lib) : null;
-  const standalone = lines.filter((l) => /^https?:\/\//.test(l) || /【[^】]+】/.test(l)).length;
-  const units = whole && standalone <= 1 ? [rawText.trim()] : lines;
-  const seen = new Set();
-  return units.map((line) => {
-    const draft = parseShareText(line, lib);
-    if (draft) {
-      const key = draft.url || draft.shareCode || draft.type + "|" + draft.title;
-      const duplicate = seen.has(key) ||
-        !!(lib && findDuplicate(lib, draft) && (draft.url || draft.shareCode));
-      seen.add(key);
-      return { raw: line, ...draft, duplicate };
-    }
-    const m = line.match(/https?:\/\/[^\s"'<>]+/);
-    if (!m) return { raw: line, url: "", title: line.slice(0, 80), type: "笔记", source: "", duplicate: false };
-    const url = canonicalizeUrl(m[0]);
-    const d = deriveFromUrl(url);
-    const duplicate = seen.has(url) ||
-      (lib?.resources || []).some((r) => r.url && canonicalizeUrl(r.url) === url);
-    seen.add(url);
-    return { raw: line, url, title: d.title, type: d.type, source: d.source, tags: d.tags || [], duplicate };
-  });
-}
-
 export function importMerge(lib, incoming) {
   if (!incoming || !Array.isArray(incoming.resources)) {
     return { imported: 0, skipped: 0, error: "格式不对：需要含 resources 数组" };
@@ -907,10 +835,12 @@ export function toMarkdown(lib) {
   const lines = ["# 科研资源库", ""];
   const groups = [...lib.collections.map((c) => [c.name, lib.resources.filter((r) => r.collectionId === c.id)]),
     ["未分类", lib.resources.filter((r) => r.collectionId == null)]];
+  const titles = new Map();
   for (const [name, rs] of groups) {
     if (!rs.length) continue;
     lines.push("## " + name, "");
     for (const r of sortResources(rs, "recent")) {
+      titles.set(r.id, r.title);
       const title = r.url ? `[${r.title}](${r.url})` : r.title;
       const stars = r.stars != null ? ` · ⭐${r.stars}` : "";
       lines.push(`- ${r.pinned ? "📌 " : ""}${title}（${r.type} · ${stageName(lib, r.stage)} · ${r.status} · ${"★".repeat(r.rating || 0)}${stars}）${r.summary ? " — " + r.summary : ""}`);
@@ -918,10 +848,11 @@ export function toMarkdown(lib) {
     }
     lines.push("");
   }
-  if ((lib.edges || []).length) {
-    const titleOf = (id) => lib.resources.find((r) => r.id === id)?.title || ("#" + id);
+  const edges = (lib.edges || []).filter((e) => titles.has(e.from) && titles.has(e.to));
+  if (edges.length) {
+    const titleOf = (id) => titles.get(id) || ("#" + id);
     lines.push("## 关系", "");
-    for (const e of lib.edges) {
+    for (const e of edges) {
       const arrow = e.kind === "replace" ? "⇄" : "→";
       lines.push(`- ${titleOf(e.from)} ${arrow} ${titleOf(e.to)}（${EDGE_KINDS[e.kind] || e.kind}${e.label ? "：" + e.label : ""}）`);
     }
@@ -1028,7 +959,7 @@ export function deleteStage(lib, { name } = {}) {
   const st = (lib.stages || []).find((x) => x.name === name || x.id === name);
   if (!st) return { deleted: false, error: "找不到该环节" };
   let moved = 0;
-  for (const r of lib.resources) if (r.stage === st.id) { r.stage = null; moved++; }
+  for (const r of lib.resources) if (r.stage === st.id) { r.stage = null; r.stageCleared = true; moved++; }
   lib.stages = lib.stages.filter((x) => x.id !== st.id);
   lib.stages.forEach((x, i) => { x.order = i; });
   return { deleted: true, stage: st.name, movedTo: "未归类", moved };
@@ -1095,6 +1026,7 @@ export function setStage(lib, { resource, stage } = {}) {
   if (!r) return { updated: false, error: "找不到该资源" };
   const { stage: stageId, createdStage } = resolveStage(lib, stage);
   r.stage = stageId;
+  r.stageCleared = !stageId;
   r.updatedAt = new Date().toISOString();
   return { updated: true, createdStage, resource: publicView(lib, r) };
 }
@@ -1509,134 +1441,6 @@ export function markPendingEnrich(lib, ids) {
     if (set.has(r.id) && !r.pendingEnrich) { r.pendingEnrich = true; n++; }
   }
   return n;
-}
-
-// --- Agent prompt builder ----------------------------------------------------
-// Produce a ready-to-paste prompt describing the library to an agent.
-// Grouped by research stage (workflow position) and, inside a stage, by type.
-// Skill resources are listed explicitly with their name/description/stars so the
-// agent can pick one; prompt resources carry their body inline.
-export function buildAgentPrompt(lib, opts = {}) {
-  const scope = opts.scope || "all";         // all | filtered | selected
-  const includePrompts = opts.includePrompts !== false;
-  const includeUnused = opts.includeUnused !== false;
-  const onlyTypes = Array.isArray(opts.types) && opts.types.length ? new Set(opts.types) : null;
-  const ids = Array.isArray(opts.ids) ? new Set(opts.ids) : null;
-  const title = opts.title || "科研资源库";
-  const intro = opts.intro || "以下是我的科研资源库清单。请在需要时优先选用其中的 Skill / 提示词，并说明你用了哪一项。";
-
-  let list = (lib.resources || []).slice();
-  if (ids) list = list.filter((r) => ids.has(r.id));
-  if (onlyTypes) list = list.filter((r) => onlyTypes.has(r.type));
-  if (!includeUnused) list = list.filter((r) => r.status !== "已弃用");
-  list = sortResources(list, opts.sort || "recent");
-
-  if (!list.length) return "";
-
-  const lines = [];
-  lines.push(`# ${title}`);
-  lines.push("");
-  lines.push(intro);
-  lines.push("");
-
-  // Group by stage, preserving the user's stage order.
-  const stages = lib.stages || [];
-  const stageOrder = stages.map((s) => s.id);
-  const groups = new Map();
-  for (const r of list) {
-    const key = r.stage || "__none__";
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(r);
-  }
-  const orderedKeys = [...stageOrder.filter((id) => groups.has(id)),
-    ...[...groups.keys()].filter((k) => k !== "__none__" && !stageOrder.includes(k)),
-    ...(groups.has("__none__") ? ["__none__"] : [])];
-
-  const typeLabels = { "Skill": "Skill 技能", "提示词": "提示词", "GitHub 仓库": "GitHub 仓库" };
-
-  for (const key of orderedKeys) {
-    const items = groups.get(key) || [];
-    if (!items.length) continue;
-    const label = key === "__none__" ? "未归类" : stageName(lib, key);
-    lines.push(`## ${label}（${items.length} 项）`);
-    lines.push("");
-
-    // Split into skills / prompts / other so the agent can scan by capability.
-    const skills = items.filter((r) => r.type === "Skill");
-    const promptItems = includePrompts ? items.filter((r) => r.type === "提示词") : [];
-    const others = items.filter((r) => r.type !== "Skill" && r.type !== "提示词");
-
-    if (skills.length) {
-      lines.push("### 可用 Skill");
-      lines.push("");
-      for (const r of skills) {
-        // A repo may bundle several skills: show the repo name, and the
-        // concrete skill name when the repo ships more than one.
-        const label = (r.skillName && r.skillName !== r.title)
-          ? `${r.title}（内含 skill：${r.skillName}）`
-          : (r.skillName || r.title);
-        lines.push(`- **${label}**${r.stars != null ? `（★ ${r.stars}）` : ""}${r.url ? ` — ${r.url}` : ""}`);
-        const bits = [];
-        if (r.summary) bits.push(r.summary);
-        if (r.scenario) bits.push(`场景：${r.scenario}`);
-        if ((r.tags || []).length) bits.push(`标签：${(r.tags || []).join("、")}`);
-        if (bits.length) lines.push(`  - ${bits.join("；")}`);
-      }
-      lines.push("");
-    }
-
-    if (promptItems.length) {
-      lines.push("### 可用提示词");
-      lines.push("");
-      for (const r of promptItems) {
-        lines.push(`- **${r.title}**${r.url ? ` — ${r.url}` : ""}`);
-        if (r.summary) lines.push(`  - 用途：${r.summary}`);
-        if (r.prompt) {
-          const body = String(r.prompt).trim();
-          lines.push("  - 内容：");
-          lines.push("    ```");
-          body.split("\n").forEach((l) => lines.push("    " + l));
-          lines.push("    ```");
-        }
-      }
-      lines.push("");
-    }
-
-    if (others.length) {
-      lines.push("### 其他资源");
-      lines.push("");
-      for (const r of others) {
-        const meta = [];
-        if (r.stars != null) meta.push(`★ ${r.stars}`);
-        if (r.status) meta.push(r.status);
-        if ((r.tags || []).length) meta.push((r.tags || []).join("、"));
-        lines.push(`- **${r.title}**（${typeLabels[r.type] || r.type}${meta.length ? " · " + meta.join(" · ") : ""}）${r.url ? ` — ${r.url}` : ""}`);
-        if (r.summary) lines.push(`  - ${r.summary}`);
-      }
-      lines.push("");
-    }
-  }
-
-  // Relations between resources carry real workflow meaning — surface them.
-  const edges = (lib.edges || []).filter((e) => ids
-    ? (ids.has(e.from) && ids.has(e.to))
-    : list.some((r) => r.id === e.from) && list.some((r) => r.id === e.to));
-  if (edges.length) {
-    lines.push("## 资源关系");
-    lines.push("");
-    const titleOf = (id) => {
-      const r = (lib.resources || []).find((x) => x.id === id);
-      return r ? (r.skillName || r.title) : `#${id}`;
-    };
-    for (const e of edges) {
-      lines.push(`- ${titleOf(e.from)} → ${titleOf(e.to)}（${EDGE_KINDS[e.kind] || e.kind}${e.label ? "：" + e.label : ""}）`);
-    }
-    lines.push("");
-  }
-
-  lines.push("---");
-  lines.push(`资源总数：${list.length}。需要更多细节时，可直接读取对应 URL 或让我补充。`);
-  return lines.join("\n");
 }
 
 // --- Icons -------------------------------------------------------------------

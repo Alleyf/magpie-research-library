@@ -6,10 +6,16 @@
 <title>科研资源库</title>
 <link rel="stylesheet" href="style.css">
 <script src="seed.js"></script>
-<script src="app.js" defer></script>
+<script src="app.js" type="module"></script>
 </head>
 <body>
-<div class="wrap">
+<dialog id="storage-dialog" aria-labelledby="storage-title">
+  <h2 id="storage-title"></h2>
+  <p id="storage-note"></p>
+  <div id="storage-extra"></div>
+  <div class="row" id="storage-actions"></div>
+</dialog>
+<div class="wrap" inert>
   <header class="top">
     <div class="title-row">
       <h1>科研资源库</h1>
@@ -31,6 +37,7 @@
       <button id="batch-btn" type="button" class="ghost">多选</button>
       <button id="export-btn" type="button" class="ghost">导出</button>
       <button id="import-btn" type="button" class="ghost">导入</button>
+      <button id="backups-btn" type="button" class="ghost">恢复备份</button>
       <button id="add-btn" type="button" class="primary">＋ 添加资源</button>
     </div>
     <div class="toolbar">
@@ -66,6 +73,10 @@
         <button id="view-card" type="button" aria-label="卡片视图">▦</button>
         <button id="view-list" type="button" aria-label="列表视图">☰</button>
       </div>
+    </div>
+    <div id="scope-strip" hidden>
+      <span id="scope-info"></span>
+      <button type="button" id="scope-clear" class="link-btn">清除全部筛选</button>
     </div>
     <div id="stats-strip" class="stats-strip"></div>
     <div id="tag-row" class="tag-row"></div>
@@ -280,6 +291,7 @@
     <span class="spacer"></span>
     <span id="dock-elapsed" class="dock-elapsed">0s</span>
     <button id="dock-stop" type="button" class="dock-btn dock-stop" title="停止这个任务" hidden>停止</button>
+    <button id="dock-retry" type="button" class="dock-btn" hidden>重试失败项</button>
     <button id="dock-min" type="button" class="dock-btn" title="收起 / 展开">▾</button>
     <button id="dock-x" type="button" class="dock-btn" title="关闭进度卡">✕</button>
   </div>

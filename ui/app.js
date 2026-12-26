@@ -1,3 +1,7 @@
+import { canonicalizeUrl, platformForHost, parsePaste as parseInput,
+  filterResources, sortResources, buildAgentPrompt, EDGE_KINDS } from "./resources.js";
+import { changesSince, rebase } from "./changes.js";
+import { currentParseEntries } from "./c2-guard.js";
 "use strict";
 /* 科研资源库 v0.7.0（科研拓扑图 + 提示词管理 + AI 解析补全 + AI 整理拓扑）。
    这个文件由插件自己的本地服务（server.js）托管，所以能 fetch：
@@ -19,18 +23,18 @@
   };
   function typeColor(type) { return TYPE_COLOR[type] || TYPE_COLOR["其他"]; }
   var state = null;
-  // v0.5.0: 拓扑图置顶为默认视图（DOM 已移到主体顶部），资源库仍可一键切换。
-  var ui = { view: "card", sort: "recent", mode: "topo", theme: "" };
-  var EDGE_KINDS = { flow: "前后衔接", replace: "并列替换", combine: "配合组合", reference: "参考启发" };
+  // 首次使用打开资源库，此后尊重上次选择。
+  var ui = { view: "card", sort: "recent", mode: "library", theme: "" };
   var filter = { q: "", collectionId: undefined, type: "", status: "", tag: "", pinnedOnly: false };
   // collectionId: undefined=全部, null=未分类, number=集合
   var batch = { on: false, selected: {} };
-  var saveTimer = null, toastTimer = null;
+  var toastTimer = null;
 
   // ---- 与插件服务说话（token 由服务注入到 <meta>，别的页面拿不到） ----
   var TOKEN = (document.querySelector('meta[name="rl-token"]') || {}).content || "";
   var AI = { model: "", auto: true, models: [], error: "", busy: false, filter: "", timeoutSec: 120, ctrl: null };
-  var addDraft = { key: "", entries: null };
+  // null 表示未使用 AI，可直接导入。已有草稿但 entries 为空时须重新核对。
+  let addDraft = null;
 
   function api(path, opts) {
     opts = opts || {};
@@ -46,6 +50,7 @@
     if (opts.body !== undefined) {
       init.headers = { "content-type": "text/plain;charset=UTF-8" };
       init.body = JSON.stringify(opts.body);
+      if (opts.keepalive && new Blob([init.body]).size < 48000) init.keepalive = true;
     }
     return fetch(url, init).then(function (res) {
       return res.text().then(function (text) {
@@ -54,6 +59,10 @@
         if (!res.ok) {
           var err = new Error(data.error || ("HTTP " + res.status));
           err.status = res.status;
+          err.code = data.code;
+          err.expectedRevision = data.expectedRevision;
+          err.actualRevision = data.actualRevision;
+          err.opId = data.opId;
           throw err;
         }
         return data;
@@ -68,6 +77,10 @@
     });
   }
   function toast(msg, undoFn) {
+    if (writing && /^(已|合并导入|补入|关系已|AI 整理完成)/.test(msg)) {
+      afterSave.push(() => toast(msg, undoFn));
+      return;
+    }
     var t = $("toast");
     t.innerHTML = esc(msg) + (undoFn ? ' <button type="button" id="toast-undo">撤销</button>' : "");
     t.hidden = false;
@@ -88,6 +101,7 @@
     });
   }
   function openPanel(id) {
+    if (id !== "add-panel" && !$("add-panel").hidden) invalidateParse();
     mountPanels();
     PANEL_IDS.forEach(function (x) { var s = $(x); if (s) s.hidden = x !== id; });
     var m = $("modal");
@@ -100,6 +114,7 @@
     if (first) setTimeout(function () { try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); } }, 40);
   }
   function closePanels() {
+    if (!$("add-panel").hidden) invalidateParse();
     var m = $("modal");
     if (m) m.hidden = true;
     PANEL_IDS.forEach(function (x) { var s = $(x); if (s) s.hidden = true; });
@@ -110,6 +125,7 @@
   var JOB = { on: false, indet: false, total: 0, done: 0, startedAt: 0, timer: null, hideTimer: null, items: [], stopped: false };
   var JOB_DONE = { ok: 1, skip: 1, fail: 1, stop: 1 };
   function jobStart(title, items, opts) {
+    $("dock-retry").hidden = true;
     opts = opts || {};
     var d = $("dock");
     if (!d) return;
@@ -225,7 +241,8 @@
     if (!JOB.on) return;
     JOB.stopped = true;
     if ($("dock-stop")) { $("dock-stop").disabled = true; $("dock-stop").textContent = "停止中…"; }
-    if (AI.ctrl) { try { AI.ctrl.abort(); } catch (e) { /* 已结束 */ } }
+    if (AI.parsing) invalidateParse();
+    else if (AI.ctrl) { try { AI.ctrl.abort(); } catch (e) { /* 已结束 */ } }
     jobStep("正在停止：断开在途请求…");
     toast("已发送停止，正在断开当前请求…");
   }
@@ -334,7 +351,7 @@
           Object.keys(icons).forEach(function (id) {
             var hit = icons[id];
             var r = state.resources.filter(function (x) { return String(x.id) === String(id); })[0];
-            if (!r || !hit) return;
+            if (!r || !hit || !chunk.includes(r)) return;
             if (hit.kind === "remote") { r.icon = hit.icon; r.iconKind = "remote"; filled++; }
             else if (r.iconKind !== "remote") { r.icon = hit.icon; r.iconKind = "preset"; }
           });
@@ -351,25 +368,6 @@
     });
   }
 
-  /* --- metadata state (page CANNOT fetch; agent side does the network work) ---
-     See the header note: the page has no outbound network. It flags resources whose
-     remote metadata is still missing (`pendingEnrich`) and hands the work to the
-     agent-side `enrich` tool, which runs in the plugin host outside the sandbox. */
-  function parseOwnerRepo(url) {
-    var m = String(url || "").match(/github\.com\/([\w.-]+)\/([\w.-]+)/i);
-    if (!m) return null;
-    return { owner: m[1], repo: m[2].replace(/\.git$/i, "") };
-  }
-  // --- Page-side metadata -------------------------------------------------
-  // The magpie plugin page runs in a sandbox with `connect-src 'none'`:
-  // it cannot fetch github.com, so the page itself can NEVER reach the
-  // network. All remote metadata (stars, repo description/topics, SKILL.md
-  // name/description, real avatars) is fetched by the agent-side tool host,
-  // which runs outside the sandbox. The page marks what still needs filling
-  // in (`pendingEnrich`) and shows it; the agent tool `enrich` completes it.
-  //
-  // What the page CAN do offline: derive a title/type/source from the URL,
-  // and render built-in brand icons (inline SVG, no network).
   function parseOwnerRepo(url) {
     var m = String(url || "").match(/github\.com\/([\w.-]+)\/([\w.-]+)/i);
     if (!m) return null;
@@ -425,284 +423,12 @@
   function touch(r) { r.updatedAt = nowIso(); }
 
   /* --- URL canonicalisation / derivation (mirrors lib.js) --- */
-  function canonicalizeUrl(raw) {
-    var s = String(raw || "").trim();
-    var m = s.match(/https?:\/\/[^\s"'<>]+/);
-    if (m) s = m[0];
-    if (!/^https?:\/\//i.test(s)) s = "https://" + s;
-    var u;
-    try { u = new URL(s); } catch (e) { return s; }
-    u.protocol = "https:"; u.hash = "";
-    u.hostname = u.hostname.toLowerCase().replace(/^www\./, "");
-    Array.from(u.searchParams.keys()).forEach(function (k) {
-      if (/^(utm_|s$|t$|a$|ref|fbclid|gclid|si$|feature$)/i.test(k)) u.searchParams.delete(k);
-    });
-    if (u.hostname === "github.com") {
-      var parts = u.pathname.split("/").filter(Boolean);
-      if (parts.length >= 2) { u.pathname = "/" + parts[0] + "/" + parts[1].replace(/\.git$/, ""); u.search = ""; }
-    }
-    if (["x.com", "twitter.com", "mobile.twitter.com"].indexOf(u.hostname) >= 0) {
-      u.hostname = "x.com";
-      u.pathname = u.pathname.replace(/\/(photo|video)\/\d+$/, "");
-      u.search = "";
-    }
-    if (["v.douyin.com", "douyin.com", "xhslink.com", "xiaohongshu.com", "b23.tv"].indexOf(u.hostname) >= 0) u.search = "";
-    if (u.hostname === "bilibili.com" || u.hostname.endsWith(".bilibili.com")) {
-      u.hostname = "bilibili.com";
-      if (!/^\/video\//.test(u.pathname)) u.search = "";
-    }
-    if (u.hostname === "mp.weixin.qq.com") {
-      Array.from(u.searchParams.keys()).forEach(function (k) {
-        if (["__biz", "mid", "idx", "sn"].indexOf(k) < 0) u.searchParams.delete(k);
-      });
-    }
-    if (u.hostname === "zhihu.com" || u.hostname.endsWith(".zhihu.com")) u.search = "";
-    if (u.hostname === "arxiv.org") {
-      u.pathname = u.pathname.replace(/^\/pdf\//, "/abs/").replace(/\.pdf$/, "");
-      u.search = "";
-    }
-    var out = u.toString();
-    if (out.endsWith("/") && u.pathname !== "/") out = out.slice(0, -1);
-    return out;
-  }
-  function deriveFromUrl(url) {
-    var u;
-    try { u = new URL(url); } catch (e) { return { title: url, type: "其他", source: "" }; }
-    var parts = u.pathname.split("/").filter(Boolean);
-    if (u.hostname === "github.com" && parts.length >= 2) {
-      return { title: parts[1], type: /skill/i.test(parts[1]) ? "Skill" : "GitHub 仓库", source: "GitHub · " + parts[0] };
-    }
-    if (u.hostname === "x.com" || u.hostname === "twitter.com") {
-      var handle = parts[0] || "";
-      if (parts[1] === "status" && parts[2]) return { title: "@" + handle + " 的帖子", type: "推特", source: "推特 / X", tags: ["推特", handle] };
-      return { title: "@" + handle, type: "推特", source: "推特 / X", tags: ["推特", handle] };
-    }
-    if (u.hostname === "arxiv.org" && parts.length >= 2) {
-      return { title: "arXiv:" + parts[1], type: "论文", source: "arXiv", tags: ["论文"] };
-    }
-    var plat = platformForHost(u.hostname);
-    if (plat) return { title: plat.name + "分享", type: plat.type, source: plat.name, tags: [plat.type] };
-    return { title: u.hostname + (u.pathname !== "/" ? u.pathname : ""), type: "其他", source: u.hostname };
-  }
-  /* --- Chinese social share text (mirrors lib.js parseShareText) --- */
-  var SHARE_PLATFORMS = [
-    { type: "抖音", name: "抖音", hosts: ["v.douyin.com", "douyin.com"], keywords: /抖音/ },
-    { type: "小红书", name: "小红书", hosts: ["xhslink.com", "xiaohongshu.com"], keywords: /小红书|RED/ },
-    { type: "B站", name: "B站", hosts: ["b23.tv", "bilibili.com"], keywords: /哔哩哔哩|bilibili|B站/i },
-    { type: "微信公众号", name: "微信公众号", hosts: ["mp.weixin.qq.com"], keywords: /微信公众号|公众号/ },
-    { type: "知乎", name: "知乎", hosts: ["zhihu.com"], keywords: /知乎/ }
-  ];
-  function platformForHost(host) {
-    var h = String(host || "").toLowerCase().replace(/^www\./, "");
-    for (var i = 0; i < SHARE_PLATFORMS.length; i++) {
-      var p = SHARE_PLATFORMS[i];
-      for (var j = 0; j < p.hosts.length; j++) {
-        if (h === p.hosts[j] || h.endsWith("." + p.hosts[j])) return p;
-      }
-    }
-    return null;
-  }
-  function cleanShareCode(tok) {
-    return String(tok || "").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
-  }
-  function extractShareCode(text, platform) {
-    var explicit = text.match(/(?:分享)?口令[:：]?\s*([^\s，。；]+)/);
-    if (explicit) return cleanShareCode(explicit[1]);
-    var after = text.match(/(?:阅读文章|观看视频|查看作品|打开抖音|打开小红书|即可阅读|复制打开)[^A-Za-z0-9\u00C0-\u024F]*([A-Za-z0-9\u00C0-\u024F]{6,})/);
-    if (after && platform.type === "抖音") {
-      var tok = text.slice(text.indexOf(after[1])).match(/^[^\s，。；]+/);
-      if (tok) return cleanShareCode(tok[0]);
-    }
-    var tokens = text.split(/\s+/).map(cleanShareCode).filter(function (t) {
-      return t.length >= 8 && /[A-Za-z]/.test(t) && /\d/.test(t) &&
-        !/https?|douyin|xhslink|b23|bilibili|zhihu|weixin/i.test(t);
-    }).sort(function (a, b) { return b.length - a.length; });
-    return tokens[0] || "";
-  }
-  function parseShareText(text) {
-    var raw = String(text || "").trim();
-    if (!raw) return null;
-    var urls = (raw.match(/https?:\/\/[^\s"'<>【】]+/g) || [])
-      .map(function (u) { return u.replace(/[，。；、）)】]+$/, ""); });
-    var platform = null, url = "";
-    for (var i = 0; i < urls.length; i++) {
-      try {
-        var p = platformForHost(new URL(urls[i]).hostname);
-        if (p) { platform = p; url = canonicalizeUrl(urls[i]); break; }
-      } catch (e) { /* ignore */ }
-    }
-    if (!platform) {
-      for (var k = 0; k < SHARE_PLATFORMS.length; k++) {
-        if (SHARE_PLATFORMS[k].keywords.test(raw) &&
-            (/【[^】]+】/.test(raw) || /复制|长按|打开|分享/.test(raw))) {
-          platform = SHARE_PLATFORMS[k]; break;
-        }
-      }
-    }
-    if (!platform) return null;
-    if (!url && urls.length && platform.keywords.test(raw)) url = canonicalizeUrl(urls[0]);
-    var title = "", author = "";
-    var bracket = raw.match(/【([^】]+)】/);
-    if (bracket) {
-      var inner = bracket[1].trim();
-      var am = inner.match(/^(.+?)(?:的作品|的视频|的笔记|发布的作品|发布的视频)$/);
-      if (am) {
-        author = am[1].trim();
-        title = raw.slice(bracket.index + bracket[0].length)
-          .replace(/https?:\/\/[^\s"'<>]+/g, " ").replace(/#[^\s#]+/g, " ")
-          .replace(/(?:复制|长按)?打开(?:抖音|小红书|哔哩哔哩|B站|知乎)[^，。；]*/g, " ")
-          .replace(/复制此链接.*$/, " ").replace(/长按复制.*$/, " ")
-          .trim().replace(/\s+/g, " ").split(/[，。；]/)[0].trim();
-      } else title = inner;
-    }
-    if (!title && url) title = deriveFromUrl(url).title;
-    if (!title) title = platform.name + "分享";
-    var hashtags = [];
-    raw.replace(/#([^\s#，。；【】]+)/g, function (_, t) { hashtags.push(t); return _; });
-    var tags = [platform.type].concat(hashtags.filter(function (t) { return t !== platform.type; }));
-    var shareCode = extractShareCode(raw, platform);
-    var dateFrag = (raw.match(/\d{1,2}\/\d{1,2}\s*:?\d{1,2}(?::\d{2})?\s*[ap]m/i) ||
-      raw.match(/\d{1,2}月\d{1,2}日/) || [""])[0];
-    var notes = [
-      shareCode ? "分享口令：" + shareCode : "",
-      author ? "作者：" + author : "",
-      dateFrag ? "分享时间：" + dateFrag.replace(/\s+/g, " ") : "",
-      "原文：" + raw
-    ].filter(Boolean).join("\n");
-    return {
-      title: title, type: platform.type,
-      source: author ? platform.name + " · " + author : platform.name,
-      author: author, url: url, tags: tags, notes: notes, summary: "",
-      shareCode: shareCode, status: "", share: true
-    };
-  }
-  function isDuplicateDraft(d) {
-    return state.resources.some(function (r) {
-      if (d.url && r.url && canonicalizeUrl(r.url) === d.url) return true;
-      if (d.shareCode && r.shareCode === d.shareCode) return true;
-      return false;
-    });
-  }
-  // 一行是不是一条「独立条目」：纯链接、markdown 链接、或平台分享口令行
-  // 注意：不能只看有没有【】，正文里【机制级 / 骨干级】这种强调很多，会把整段拆碎
-  function isItemLine(l) {
-    var s = String(l || "").trim().replace(/^[>*+\-]+/, "").replace(/^\d+[.)]\s*/, "").trim();
-    if (/^https?:\/\//.test(s)) return true;
-    if (/^\[[^\]]*\]\(https?:\/\//.test(s)) return true;
-    return !!parseShareText(s);   // 和后面真正解析用的是同一个判定：抖音/小红书/口令行
-  }
-  // 从一段文字里取个像样的标题：优先第一个 markdown 标题，其次第一行非空文本
-  function mdTitle(text) {
-    var lines = String(text || "").split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
-    for (var i = 0; i < lines.length; i++) {
-      var m = lines[i].match(/^#{1,6}\s+(.+)$/);
-      if (m) return m[1].replace(/[*_`]/g, "").trim().slice(0, 60);
-    }
-    var first = (lines[0] || "").replace(/^[>*+\-\s]+/, "").replace(/[*_`]/g, "").trim();
-    return first.slice(0, 60) || "未命名";
-  }
-  function parsePaste(text) {
-    var rawText = String(text || "").trim();
-    if (!rawText) return [];
-    var lines = rawText.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
-    var itemLines = lines.filter(isItemLine);
-    var units;
-    // 只有「一行一个链接 / 口令」才按行拆成多条；markdown 文档、长段落、笔记整段算一条
-    if (itemLines.length >= 2) {
-      // 链接行各自成条；它上面那行短文本当标题提示，markdown 标题只当结构丢掉
-      units = [];
-      var hint = "";
-      lines.forEach(function (l) {
-        if (isItemLine(l)) { units.push({ text: l, hint: hint }); hint = ""; }
-        else if (/^#{1,6}\s/.test(l)) hint = "";
-        else if (l.length <= 60) hint = l.replace(/[*_`]/g, "");
-      });
-    } else {
-      units = [{ text: rawText, hint: "" }];
-    }
-    var perLine = units.length > 1;
-    var seen = {};
-    return units.map(function (u) {
-      var unit = u.text;
-      var draft = parseShareText(unit);
-      // 整段一条时，只有真解析出链接/口令才认它；否则（长文档里顺手提到某个平台）当普通笔记
-      if (draft && (perLine || draft.url || draft.shareCode)) {
-        var key = draft.url || draft.shareCode || draft.type + "|" + draft.title;
-        draft.raw = unit;
-        if (!perLine) draft.notes = unit;          // 整段粘贴：正文留在备注里
-        draft.duplicate = !!seen[key] || isDuplicateDraft(draft);
-        seen[key] = true;
-        return draft;
-      }
-      var mdx = unit.match(/\[([^\]]{1,120})\]\((https?:\/\/[^)\s]+)\)/);
-      var m = mdx ? [mdx[2]] : (perLine ? unit.match(/https?:\/\/[^\s"'<>]+/) : null);
-      if (!m) {
-        return {
-          raw: unit, url: "", title: u.hint || mdTitle(unit), type: "笔记", source: "",
-          notes: lines.length > 1 ? unit : "", duplicate: false
-        };
-      }
-      var url = canonicalizeUrl(m[0]);
-      var d = deriveFromUrl(url);
-      var dup = !!seen[url] || state.resources.some(function (r) {
-        return r.url && canonicalizeUrl(r.url) === url;
-      });
-      seen[url] = true;
-      var title = mdx ? mdx[1].replace(/[*_`]/g, "").trim() : (perLine ? (u.hint || d.title) : mdTitle(unit));
-      return {
-        raw: unit, url: url, title: title,
-        type: perLine ? d.type : "笔记", source: d.source, tags: d.tags || [],
-        notes: perLine ? "" : unit, duplicate: dup
-      };
-    });
-  }
-
-  /* --- search / filter / sort (mirrors lib.js) --- */
-  function parseQuery(query) {
-    var out = { terms: [], tag: "", type: "", status: "", collection: "", pinned: null };
-    String(query || "").trim().split(/\s+/).filter(Boolean).forEach(function (tok) {
-      var m = tok.match(/^(tag|type|status|collection|pinned)[:：](.+)$/i);
-      if (!m) { out.terms.push(tok.toLowerCase()); return; }
-      if (m[1].toLowerCase() === "pinned") out.pinned = /^(yes|true|1|是)$/i.test(m[2]);
-      else out[m[1].toLowerCase()] = m[2];
-    });
-    return out;
-  }
+  function parsePaste(text) { return parseInput(text, state); }
   function filtered() {
-    var pq = parseQuery(filter.q);
-    return state.resources.filter(function (r) {
-      if (filter.collectionId !== undefined && r.collectionId !== filter.collectionId) return false;
-      if (filter.pinnedOnly && !r.pinned) return false;
-      if ((filter.type || pq.type) && r.type !== (filter.type || pq.type)) return false;
-      if ((filter.status || pq.status) && r.status !== (filter.status || pq.status)) return false;
-      if ((filter.tag || pq.tag) && (r.tags || []).indexOf(filter.tag || pq.tag) < 0) return false;
-      if (pq.collection && collectionName(r.collectionId) !== pq.collection) return false;
-      if (pq.pinned !== null && !!r.pinned !== pq.pinned) return false;
-      if (!pq.terms.length) return true;
-      var hay = [r.title, r.summary, r.scenario, r.source, r.url, r.type, r.status,
-        r.shareCode || "", r.notes || "", r.skillName || "",
-        collectionName(r.collectionId)].concat(r.tags || [], r.repoTopics || []).join(" ").toLowerCase();
-      return pq.terms.every(function (t) { return hay.indexOf(t) >= 0; });
-    });
+    return filterResources(state, { query: filter.q, collectionId: filter.collectionId, type: filter.type,
+      status: filter.status, tag: filter.tag, pinned: filter.pinnedOnly ? true : null });
   }
-  function sorted(list) {
-    var by = {
-      recent: function (a, b) { return String(b.createdAt || "").localeCompare(String(a.createdAt || "")) || b.id - a.id; },
-      used: function (a, b) { return String(b.lastUsedAt || "").localeCompare(String(a.lastUsedAt || "")); },
-      rating: function (a, b) { return (b.rating || 0) - (a.rating || 0); },
-      useCount: function (a, b) { return (b.useCount || 0) - (a.useCount || 0); },
-      // star 多的在前；没有 star 的（提示词、笔记、非 GitHub 链接）排最后
-      stars: function (a, b) {
-        var x = typeof a.stars === "number" ? a.stars : -1;
-        var y = typeof b.stars === "number" ? b.stars : -1;
-        return (y - x) || String(a.title).localeCompare(String(b.title), "zh");
-      },
-      title: function (a, b) { return String(a.title).localeCompare(String(b.title), "zh"); }
-    }[ui.sort] || function () { return 0; };
-    return list.slice().sort(function (a, b) {
-      return ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)) || by(a, b);
-    });
-  }
+  function sorted(list) { return sortResources(list, ui.sort); }
 
   /* --- migrations --- */
   function backfillIcons(library, seed) {
@@ -802,7 +528,7 @@
     state.stages = library.stages;
     library.resources.forEach(function (r) {
       if (r.stage && !stageIds[r.stage]) { r.stage = null; changed++; }
-      if (!r.stage) {
+      if (!r.stage && !r.stageCleared) {
         var fromSeed = (r.url && seedStageByUrl[canonicalizeUrl(r.url)]) || seedStageById[r.id];
         var inferred = (fromSeed && stageIds[fromSeed]) ? fromSeed : inferStage(r);
         if (inferred) { r.stage = inferred; changed++; }
@@ -856,7 +582,7 @@
     var st = stageById(id);
     if (!st) return { error: "找不到该环节" };
     var moved = 0;
-    state.resources.forEach(function (r) { if (r.stage === id) { r.stage = null; moved++; } });
+    state.resources.forEach(function (r) { if (r.stage === id) { r.stage = null; r.stageCleared = true; moved++; } });
     state.stages = state.stages.filter(function (x) { return x.id !== id; });
     sortedStages().forEach(function (x, i) { x.order = i; });
     return { name: st.name, moved: moved };
@@ -935,26 +661,232 @@
   }
 
   /* --- persistence --- */
-  function scheduleSave() {
-    $("save-state").textContent = "未保存…";
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveNow, 1200);
-  }
-  function saveNow() {
-    if (!state) return;
-    $("save-state").textContent = "保存中…";
-    api("/api/library", {
-      body: { library: state, ui: ui, settings: { aiAuto: AI.auto, aiTimeoutSec: AI.timeoutSec, ...(AI.model ? { aiModel: AI.model } : {}) } },
-    }).then(function () {
-      $("save-state").textContent = "已保存";
-    }).catch(function (err) {
-      $("save-state").textContent = "保存失败：" + (err.message || err);
-      if (err.status !== 403) saveTimer = setTimeout(saveNow, 2500);
+  let baseLibrary = null, revision = null, pending = null;
+  let writing = false, dirty = false, replacing = false, syncRunning = false;
+  let queuedPrefs = {}, prefWriting = false, afterSave = [];
+  const newId = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, "0")).join("");
+
+  function ask(title, note, choices, extra) {
+    const dialog = $("storage-dialog");
+    $("storage-title").textContent = title;
+    $("storage-note").textContent = note;
+    $("storage-extra").replaceChildren(...(extra ? [extra] : []));
+    $("storage-actions").replaceChildren();
+    return new Promise(resolve => {
+      function finish(choice) {
+        dialog.close();
+        resolve(choice);
+      }
+      dialog.oncancel = e => {
+        e.preventDefault();
+        if (choices.cancel) finish("cancel");
+      };
+      for (const [key, label] of Object.entries(choices)) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.dataset.choice = key;
+        if (key === "confirm") button.className = "primary";
+        button.onclick = () => finish(key);
+        $("storage-actions").append(button);
+      }
+      dialog.showModal();
     });
+  }
+
+  async function showBackups() {
+    if (dirty || writing || prefWriting || AI.busy) { toast("请等保存和后台任务结束后再恢复"); return; }
+    try {
+      const { backups, token } = await api("/api/backups");
+      if (!backups.length) {
+        await ask("暂无可恢复的备份", "每次更改资源前，插件会保留上一版。", { cancel: "知道了" });
+        return;
+      }
+      const list = document.createElement("select");
+      list.setAttribute("aria-label", "选择备份");
+      for (const item of backups) {
+        list.add(new Option(new Date(item.time).toLocaleString() + " · " + item.resources +
+          " 条资源 · " + item.edges + " 条关系", item.name));
+      }
+      const summary = state ? "当前有 " + state.resources.length + " 条资源、" + state.edges.length + " 条关系。" : "";
+      const pick = await ask("选择恢复版本", summary + "恢复会替换当前库和当时的设置，并单独保留恢复前的原文件。",
+        { cancel: "取消", confirm: "恢复所选备份" }, list);
+      if (pick !== "confirm") return;
+      if (dirty || writing || AI.busy) throw new Error("有新改动，请重新选择备份");
+      await api("/api/restore", { body: { name: list.value, token } });
+      location.reload();
+    } catch (err) {
+      await ask("无法恢复备份", err.message, { cancel: "返回" });
+    }
+  }
+
+  // View/settings changes use /api/prefs and prefs.json. They never enter the
+  // content draft or revision checked by /api/library.
+  async function savePreference(key, value, group = "ui") {
+    if (!revision) return;
+    (queuedPrefs[group] ||= {})[key] = value;
+    if (prefWriting) return;
+    prefWriting = true;
+    while (Object.keys(queuedPrefs).length) {
+      const patch = queuedPrefs;
+      queuedPrefs = {};
+      try { await api("/api/prefs", { body: patch, keepalive: true }); }
+      catch (err) { toast("偏好未保存，请重试。" + err.message); }
+    }
+    prefWriting = false;
+  }
+
+  // history.state also works in an opaque sandbox, where localStorage is unavailable.
+  // It belongs to this navigation entry only. Never auto-apply a recovered draft.
+  function rememberDraft(value) {
+    try {
+      history.replaceState({ ...history.state, researchLibraryDraft: value }, "");
+      return true;
+    } catch { return false; }
+  }
+
+  function scheduleSave(onSuccess, replace = false) {
+    if (!revision) return;
+    dirty = true;
+    replacing ||= replace;
+    if (typeof onSuccess === "function") afterSave.push(onSuccess);
+    if (writing) {
+      rememberDraft({ base: baseLibrary, draft: state, replacing, revision });
+      return;
+    }
+    saveNow();
+  }
+
+  async function showDraft() {
+    const area = document.createElement("textarea");
+    area.readOnly = true;
+    area.rows = 9;
+    area.value = JSON.stringify(state, null, 2);
+    const result = ask("导出本页草稿", "复制下方 JSON，保留未提交的修改。", { cancel: "返回" }, area);
+    area.select();
+    await result;
+  }
+
+  function replaceView(library) {
+    state = library;
+    if (!$("detail").hidden) closeDetail();
+    $("edge-pop").hidden = true;
+    topo.fitted = false;
+    batch.selected = {};
+    render();
+  }
+
+  async function resolveConflict(latest) {
+    const local = rebase(baseLibrary, state, latest.library, "local");
+    let next = local.merged;
+    if (replacing || local.conflicts.length) {
+      const details = document.createElement("pre");
+      const show = value => value === undefined ? "（删除）" : JSON.stringify(value, null, 2);
+      details.textContent = replacing ? "替换前原库又有更新，需重新预览导入。" :
+        local.conflicts.map(c => c.table + " #" + c.id + " " + c.key + "\n本页 " + show(c.own) +
+          "\n最新 " + show(c.other)).join("\n\n");
+      let decision;
+      do {
+        decision = await ask("检测到并发修改", "没有覆盖磁盘上的内容。先核对差异，再选择要保留的版本。",
+          { draft: "导出草稿", remote: "采用最新值", ...(!replacing ? { confirm: "保留本页修改" } : {}) }, details);
+        if (decision === "draft") await showDraft();
+      } while (decision === "draft");
+      if (decision === "remote") {
+        next = replacing ? latest.library : rebase(baseLibrary, state, latest.library).merged;
+        afterSave = [];
+        replacing = false;
+      }
+    }
+    baseLibrary = structuredClone(latest.library);
+    revision = latest.revision;
+    replaceView(next);
+    dirty = true;
+  }
+
+  // Exactly one in-flight write. A retry sends the same operation id even if
+  // the response was lost after the server committed the change.
+  async function saveNow() {
+    if (writing || !revision) return;
+    writing = true;
+    while (dirty || pending) {
+      $("save-state").textContent = "保存中…";
+      try {
+        if (!pending) {
+          const draft = structuredClone(state);
+          const changes = replacing ? draft : changesSince(baseLibrary, draft);
+          dirty = false;
+          if (!Object.keys(changes).length) break;
+          pending = { draft, body: { revision, changes, opId: newId(), replace: replacing } };
+          replacing = false;
+        }
+        rememberDraft({ base: baseLibrary, draft: state, replacing: pending.body.replace, revision, opId: pending.body.opId });
+        const saved = await api("/api/library", { body: pending.body, keepalive: true });
+        if (!saved.ok || !saved.revision) throw new Error("服务未确认提交，请重试");
+        revision = saved.revision;
+        baseLibrary = pending.draft;
+        pending = null;
+      } catch (err) {
+        if (err.status === 409 && pending) {
+          try {
+            const latest = await api("/api/library");
+            if (latest.revision && latest.revision !== revision) {
+              replacing ||= pending.body.replace;
+              pending = null;
+              await resolveConflict(latest);
+              continue;
+            }
+          } catch (refreshError) { err = refreshError; }
+        }
+        const kept = rememberDraft({ base: baseLibrary, draft: state, revision,
+          replacing: replacing || pending?.body.replace, opId: pending?.body.opId });
+        $("save-state").textContent = "保存失败，尚未提交";
+        let choice;
+        do {
+          choice = await ask("更改尚未保存", err.message + (kept ? "。已保留当前页面草稿。" : "。请先导出草稿，避免刷新丢失。"),
+            { draft: "导出草稿", discard: "放弃本页修改", confirm: "重试保存" });
+          if (choice === "draft") await showDraft();
+        } while (choice === "draft");
+        if (choice === "discard") {
+          rememberDraft(null);
+          location.reload();
+          return;
+        }
+        dirty = true;
+      }
+    }
+    writing = false;
+    rememberDraft(null);
+    $("save-state").textContent = "已保存";
+    const done = afterSave;
+    afterSave = [];
+    for (const callback of done) callback();
+  }
+
+  async function syncWhenIdle() {
+    const busy = () => !revision || writing || dirty || AI.busy || iconHydrating || panelOpen() ||
+      !$("detail").hidden || $("storage-dialog").open || batch.on || topo.linking ||
+      !$("edge-pop").hidden || document.querySelector(".ai-plan, .node.dragging") || ($("toast-undo") && !$("toast").hidden);
+    if (syncRunning || document.hidden || busy()) return;
+    const known = revision;
+    syncRunning = true;
+    try {
+      const latest = await api("/api/library?since=" + encodeURIComponent(known));
+      if (!latest.unchanged && latest.revision && revision === known && !busy()) {
+        baseLibrary = structuredClone(latest.library);
+        revision = latest.revision;
+        replaceView(latest.library);
+        $("save-state").textContent = "已同步";
+      }
+    } catch { /* All writes still check the revision under lock. */ }
+    finally { syncRunning = false; }
   }
 
   /* --- rendering --- */
   function render() {
+    const active = [filter.q, filter.type, filter.tag, filter.status, filter.pinnedOnly ? "置顶" : "",
+      filter.collectionId === undefined ? "" : collectionName(filter.collectionId)].filter(Boolean);
+    $("scope-strip").hidden = !active.length;
+    if (active.length) $("scope-info").textContent = active.join(" · ") + " · 命中 " + filtered().length + " 条";
     $("counts").textContent = state.resources.length + " 条资源 · " + state.collections.length +
       " 个集合 · " + (state.edges || []).length + " 条关系";
     $("mode-library").classList.toggle("on", ui.mode !== "topo");
@@ -975,6 +907,10 @@
       stageSel.innerHTML = stageOptions(prevStage || null, true);
       if (prevStage) stageSel.value = prevStage;
     }
+    var addSel = $("add-collection");
+    var prev = addSel.options.length ? addSel.value : "auto";
+    if (prev !== "auto") prev = prev === "" ? null : Number(prev);
+    addSel.innerHTML = '<option value="auto">自动选择</option>' + collectionOptions(prev, true);
     if (ui.mode === "topo") { renderTopo(); return; }
     (function () {
       var sel = $("type-filter"), prevType = sel.value;
@@ -986,10 +922,6 @@
       sel.value = prevType;
     })();
     renderRail(); renderStats(); renderTags(); renderList();
-    var addSel = $("add-collection");
-    var prev = addSel.value;
-    addSel.innerHTML = collectionOptions(prev === "" ? null : Number(prev), true);
-    if (prev) addSel.value = prev;
     $("batch-collection").innerHTML = collectionOptions(null, true);
     $("view-card").classList.toggle("on", ui.view === "card");
     $("view-list").classList.toggle("on", ui.view === "list");
@@ -1185,13 +1117,14 @@
         c.name = name; $("manage-notice").textContent = "";
         scheduleSave(); render();
       });
-      row.querySelector(".m-del").addEventListener("click", function () {
+      row.querySelector(".m-del").addEventListener("click", async function () {
         var c = collectionById(id);
         var n = state.resources.filter(function (r) { return r.collectionId === id; }).length;
         var rest = state.collections.filter(function (x) { return x.id !== id; });
         var target = rest.filter(function (x) { return x.name.indexOf("收件箱") >= 0; })[0];
         var where = target ? "移到「" + target.name + "」" : "变为「未分类」";
-        if (!confirm("删除集合「" + c.name + "」？" + (n ? "其中 " + n + " 条资源会" + where + "，不会删除资源。" : ""))) return;
+        if (await ask("删除集合「" + c.name + "」？", n ? "其中 " + n + " 条资源会" + where + "，不会删除资源。" : "这是一个空集合。",
+          { cancel: "取消", confirm: "删除集合" }) !== "confirm") return;
         var res = deleteCollection(id);
         if (res.error) { $("manage-notice").textContent = res.error; return; }
         $("manage-notice").textContent = "";
@@ -1209,7 +1142,7 @@
     function fallback() {
       var ta = document.createElement("textarea");
       ta.value = text; document.body.appendChild(ta); ta.select();
-      try { document.execCommand("copy"); done(); }
+      try { if (document.execCommand("copy")) done(); else throw new Error("复制失败"); }
       catch (e) { toast("复制失败，请手动选中文本复制"); }
       ta.remove();
     }
@@ -1291,7 +1224,7 @@
     }
     $("detail-body").innerHTML =
       iconHtml(r) +
-      (r.icon ? "" : '<div class="icon-hint">暂无真实图标 — 页面沙箱无外网，让 agent 跑 enrich 补上</div>') +
+      (r.icon ? "" : '<div class="icon-hint">暂无真实图标，可在 AI 设置中重新抓取</div>') +
       (needsEnrich(r) ? '<div class="icon-hint">待补全：' + esc(enrichMissingList(r).join("、")) + " — 由 agent 侧 enrich 工具补齐</div>" : "") +
       "<h2>" + (r.pinned ? "📌 " : "") + esc(r.title) + "</h2>" +
       '<div class="card-meta">' + esc(r.type) + (r.source ? " · " + esc(r.source) : "") +
@@ -1366,7 +1299,7 @@
         r.url = nu; r.icon = ""; fillIcon(r);
         markPending(r);
         render(); scheduleSave();
-        toast("链接已更新，标记为待 agent 补全（页面沙箱无外网）");
+        toast("链接已更新，可重新补全元信息");
       }
     });
     bind("d-type", function (v) { r.type = v; });
@@ -1386,6 +1319,7 @@
     $("d-status").addEventListener("change", function (e) { r.status = e.target.value; touch(r); scheduleSave(); render(); });
     $("d-stage").addEventListener("change", function (e) {
       r.stage = e.target.value || null;
+      r.stageCleared = !r.stage;
       touch(r); scheduleSave(); render();
       toast("已移到环节「" + stageName(r.stage) + "」");
     });
@@ -1462,6 +1396,7 @@
     });
     $("d-dup").addEventListener("click", function () {
       var copy = JSON.parse(JSON.stringify(r));
+      copy.uid = newId();
       copy.id = state.resources.reduce(function (mx, x) { return Math.max(mx, x.id || 0); }, 0) + 1;
       copy.title = r.title + "（副本）";
       copy.createdAt = nowIso(); copy.updatedAt = copy.createdAt;
@@ -1475,12 +1410,15 @@
   }
 
   /* --- add (multi-line paste + preview) --- */
+  function addEntryTitle(e, single) {
+    return (single && $("add-title").value.trim()) || e.ai?.title || e.title;
+  }
   function renderAddPreview(entries) {
     if (!entries.length) { $("add-preview").innerHTML = ""; return; }
     $("add-preview").innerHTML = '<div class="preview">' + entries.map(function (e, i) {
       return '<label class="preview-row"><input type="checkbox" data-i="' + i + '"' +
         (e.duplicate ? " disabled" : " checked") + ">" +
-        "<span><strong>" + esc(e.title) + "</strong> " +
+        "<span><strong>" + esc(addEntryTitle(e, entries.length === 1)) + "</strong> " +
         (e.share ? '<span class="share-badge">' + esc(e.type) + "</span> " : "") +
         '<span class="card-meta">' + esc(e.type) +
         (e.source && e.source !== e.type ? " · " + esc(e.source) : "") + (e.url ? " · " + esc(e.url) : "") +
@@ -1491,20 +1429,23 @@
     }).join("") + "</div>";
   }
   function submitAdd() {
-    var typeSel = $("add-type") ? $("add-type").value : "";
-    var entries;
-    if (typeSel === "提示词") {
-      // Prompt mode: the whole textarea is one prompt resource (not URL parsing).
-      var body = $("add-prompt").value.trim();
-      if (!body) { $("add-notice").textContent = "先填写提示词正文。"; return; }
-      var firstLine = body.split(/\r?\n/)[0].trim().slice(0, 80) || "未命名提示词";
-      entries = [{ raw: body, url: "", title: firstLine, type: "提示词", source: "", prompt: body, tags: [] }];
-    } else {
-      entries = addDraft.key === addKey() && addDraft.entries
-        ? addDraft.entries.slice()
-        : parsePaste($("add-text").value);
-      if (!entries.length) { $("add-notice").textContent = "先粘贴链接或文本。"; return; }
+    if ($("add-panel").hidden) return;
+    if (AI.parsing) {
+      $("add-notice").textContent = "请等待 AI 解析完成，或停止后重新解析。";
+      return;
     }
+    const key = addKey();
+    const reviewed = currentParseEntries(addDraft, key, parseVersion);
+    if (!reviewed && addDraft?.entries) invalidateParse();
+    const entries = reviewed || readAddEntries();
+    if (!entries) return;
+    if (addDraft && !reviewed) {
+      addDraft = { key, version: parseVersion, entries };
+      renderAddPreview(entries);
+      $("add-notice").textContent = "AI 建议已失效，请重新解析，或核对当前预览后再次确认导入。";
+      return;
+    }
+    const typeSel = $("add-type").value;
     var boxes = Array.from($("add-preview").querySelectorAll("input[type=checkbox]"));
     var chosen = entries.filter(function (e, i) {
       if (e.duplicate) return false;
@@ -1516,7 +1457,8 @@
       return;
     }
     var colVal = $("add-collection").value;
-    var collectionId = colVal === "" ? null : Number(colVal);
+    // 只有「自动选择」可使用 AI 建议或收件箱，显式「未分类」保留 null。
+    var collectionId = colVal === "auto" ? undefined : colVal === "" ? null : Number(colVal);
     var single = entries.length === 1;
     var tags = $("add-tags").value.split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean);
     var seedIcons = {};
@@ -1528,22 +1470,22 @@
     chosen.forEach(function (e) {
       var id = state.resources.reduce(function (mx, r) { return Math.max(mx, r.id || 0); }, 0) + 1;
       var ai = e.ai || {};
-      var finalType = typeSel && typeSel !== "提示词" ? typeSel : (ai.type || e.type);
+      var finalType = typeSel || ai.type || e.type;
       var aiStage = ai.stage ? state.stages.filter(function (s) { return s.name === ai.stage; })[0] : null;
       var aiCol = ai.collection ? state.collections.filter(function (c) { return c.name === ai.collection; })[0] : null;
       var finalTags = tags.length ? tags : (ai.tags && ai.tags.length ? ai.tags : (e.tags || []));
       var finalSummary = (single ? $("add-summary").value.trim() : "") || ai.summary || "";
       var finalScenario = (single ? $("add-scenario").value.trim() : "") || ai.scenario || "";
       var r = {
-        id: id,
-        title: (single && $("add-title").value.trim()) || ai.title || e.title,
+        uid: newId(), id: id,
+        title: addEntryTitle(e, single),
         type: finalType, url: e.url,
-        collectionId: collectionId != null ? collectionId : (aiCol ? aiCol.id : (e.share && inbox ? inbox.id : null)),
+        collectionId: collectionId !== undefined ? collectionId : (aiCol ? aiCol.id : (e.share && inbox ? inbox.id : null)),
         status: "", rating: 3, source: e.source,
         summary: finalSummary,
         scenario: finalScenario,
         tags: finalTags,
-        command: "", notes: e.notes || (e.url ? "" : e.raw), shareCode: e.shareCode || "",
+        command: "", notes: e.prompt ? "" : (e.notes || (e.url ? "" : e.raw)), shareCode: e.shareCode || "",
         prompt: e.prompt || "", stars: typeof ai.stars === "number" ? ai.stars : null, starsAt: null,
         skillName: ai.skillName || "", metaAt: ai.summary ? nowIso() : null,
         icon: e.url ? (seedIcons[e.url] || "") : "",
@@ -1561,13 +1503,17 @@
     ["add-text", "add-title", "add-summary", "add-scenario", "add-tags", "add-prompt"].forEach(function (i) { if ($(i)) $(i).value = ""; });
     $("add-preview").innerHTML = "";
     $("add-notice").textContent = "";
+    addDraft = null;
     closePanels();
-    addDraft = { key: "", entries: null };    scheduleSave(); render();
+    const created = new Set(state.resources.filter(r => newIds.includes(r.id)).map(r => r.uid));
+    scheduleSave(() => {
+      const ids = state.resources.filter(r => created.has(r.uid)).map(r => r.id);
+      hydrateIcons({}).catch(() => {});
+      if (AI.auto && ids.length) aiEnrich(ids, {});
+    });
+    render();
     toast("已导入 " + chosen.length + " 条" +
       (entries.length - chosen.length ? "（跳过 " + (entries.length - chosen.length) + " 条重复/未选）" : ""));
-    // 导入后自动让模型补全（真实材料 + 一句话用途 + 标签 + 环节）；关了就在 AI 面板里手动跑
-    hydrateIcons({});   // 新条目先抓图标（URL favicon / GitHub 头像），和 AI 补全并行
-    if (AI.auto && newIds.length) aiEnrich(newIds, {});
   }
 
   // 旧版只能把补全交给 agent；v0.7.0 起页面能直接走插件服务 → magpie 的模型。
@@ -1667,7 +1613,7 @@
     if (!id || id === AI.model) { renderAiControls(); return; }
     AI.model = id;
     renderAiControls();
-    scheduleSave();
+    savePreference("aiModel", AI.model, "settings");
     toast("AI 模型：换成了「" + id + "」");
   }
   function wireAi() {
@@ -1688,12 +1634,12 @@
     });
     $("ai-auto").addEventListener("change", function (e) {
       AI.auto = e.target.value === "on";
-      scheduleSave();
+      savePreference("aiAuto", AI.auto, "settings");
     });
     if ($("ai-timeout")) $("ai-timeout").addEventListener("change", function (e) {
       AI.timeoutSec = Number(e.target.value) || 120;
       renderAiControls();
-      scheduleSave();
+      savePreference("aiTimeoutSec", AI.timeoutSec, "settings");
       toast("单个 AI 请求超时：改成 " + AI.timeoutSec + " 秒");
     });
     if ($("ai-refresh-icons")) $("ai-refresh-icons").addEventListener("click", function () {
@@ -1736,7 +1682,6 @@
         AI.error = m.error || "";
         if (!AI.model && AI.models.length) AI.model = AI.models[0].id;
         renderAiControls();
-        scheduleSave();
       }).catch(function (err) { $("ai-status").textContent = "刷新失败：" + (err.message || err); });
     });
     $("add-ai-btn").addEventListener("click", aiParseAdd);
@@ -1751,57 +1696,85 @@
     $("enrich-close").addEventListener("click", closePanels);
   }
 
+  let parseVersion = 0;
+  function invalidateParse() {
+    parseVersion++;
+    if (addDraft) addDraft.entries = null;
+    $("add-preview").replaceChildren();
+    $("add-notice").textContent = addDraft ? "AI 建议已失效，请重新解析或核对当前输入。" : "";
+    if (AI.parsing) AI.ctrl?.abort();
+  }
   function addKey() {
     var isPrompt = $("add-type").value === "提示词";
     return $("add-type").value + "|" + (isPrompt ? $("add-prompt").value : $("add-text").value);
   }
 
-  // 添加面板：先本地切分，再让服务抓材料 + 模型判断，建议挂在 e.ai 上
-  function aiParseAdd() {
+  function readAddEntries() {
     var typeSel = $("add-type").value;
     var entries;
     if (typeSel === "提示词") {
-      var body = $("add-prompt").value.trim();
-      if (!body) { $("add-notice").textContent = "先填写提示词正文。"; return; }
+      var body = $("add-prompt").value;
+      if (!body.trim()) { $("add-notice").textContent = "先填写提示词正文。"; return; }
       entries = [{ raw: body, url: "", title: body.split(/\r?\n/)[0].trim().slice(0, 80) || "未命名提示词",
         type: "提示词", source: "", prompt: body, tags: [] }];
     } else {
       entries = parsePaste($("add-text").value);
       if (!entries.length) { $("add-notice").textContent = "先粘贴链接或文本。"; return; }
     }
-    var btn = $("add-ai-btn");
+    return entries;
+  }
+
+  // 添加面板：分批完成前，待解析条目只保留在本次请求中。
+  async function aiParseAdd() {
+    if (AI.busy) { toast("请先等待当前任务完成"); return; }
+    const entries = readAddEntries();
+    if (!entries) return;
+    const btn = $("add-ai-btn");
+    const version = ++parseVersion, key = addKey(), model = AI.model;
+    const request = { key, version, entries };
+    addDraft = { key, version, entries: null };
+    $("add-preview").replaceChildren();
+    const stale = () => !currentParseEntries(request, addKey(), parseVersion, {
+      hidden: $("add-panel").hidden, stopped: JOB.stopped
+    });
     btn.disabled = true;
     btn.textContent = "解析中…";
-    $("add-notice").textContent = "AI 解析中：抓线上材料 → 模型判断（通常 3-15 秒），进度在右下角，可随时停止。";
+    AI.busy = AI.parsing = true;
     aiBeginJob();
-    jobStart("AI 解析新资源", [], { indet: true, step: "抓材料 + 模型判断 · 单请求 " + (Number(AI.timeoutSec) || 120) + "s 超时" });
-    api("/api/ai/parse", {
-      body: {
-        model: AI.model,
-        timeoutSec: AI.timeoutSec,
-        entries: entries.slice(0, 8).map(function (e) {
-          return { url: e.url || "", text: e.raw || "", title: e.title || "", type: e.type || "" };
-        }),
-      },
-      signal: aiSignal(),
-    }).then(function (data) {
-      (data.items || []).forEach(function (it) {
-        var e = entries[it.i];
-        if (e) e.ai = it;
-      });
-      addDraft = { key: addKey(), entries: entries };
+    jobStart("AI 解析新资源", [], { indet: true, step: "共 " + entries.length + " 条，每批最多 8 条" });
+    try {
+      let processed = 0;
+      for (let start = 0; start < entries.length; start += 8) {
+        if (stale()) break;
+        const chunk = entries.slice(start, start + 8);
+        $("add-notice").textContent = "正在解析 " + (start + 1) + "–" + (start + chunk.length) + " / " + entries.length;
+        const data = await api("/api/ai/parse", {
+          body: { model, timeoutSec: AI.timeoutSec,
+            entries: chunk.map(e => ({ url: e.url || "", text: e.raw || "", title: e.title || "", type: e.type || "" })) },
+          signal: aiSignal()
+        });
+        if (stale()) break;
+        if (data.error) throw new Error(data.error);
+        for (const it of data.items || []) {
+          if (chunk[it.i]) { chunk[it.i].ai = it; processed++; }
+        }
+      }
+      if (stale()) { jobEnd("解析已取消，未应用旧结果，请重新解析", false); return; }
+      addDraft = request;
       renderAddPreview(entries);
-      $("add-notice").textContent = "AI 解析完成：" + (data.items || []).length + " 条 · " + shortModel(data.model || AI.model);
-      jobEnd("解析完成：" + (data.items || []).length + " 条 · " + shortModel(data.model || AI.model));
-    }).catch(function (err) {
-      var note = aiErrNote(err);
-      $("add-notice").textContent = "AI 解析失败：" + note;
-      jobEnd("解析失败：" + note, true, note === "已停止");
-    }).then(function () {
+      const summary = "已解析 " + processed + " / " + entries.length + " 条";
+      $("add-notice").textContent = summary;
+      jobEnd(summary, processed !== entries.length);
+    } catch (err) {
+      const note = stale() ? "解析已取消，请重新解析" : aiErrNote(err);
+      if (!stale()) $("add-notice").textContent = "AI 解析失败：" + note;
+      jobEnd(note, !stale());
+    } finally {
       AI.ctrl = null;
+      AI.busy = AI.parsing = false;
       btn.disabled = false;
       btn.textContent = "AI 解析";
-    });
+    }
   }
 
   // 补全：只填缺失字段（force 时连已有的一起改），页面负责写回与保存。
@@ -1822,7 +1795,8 @@
     var single = queue.length === 1;
     var byId = {};
     queue.forEach(function (r) { byId[r.id] = r; });
-    var patched = 0, skipped = 0, failed = 0, stopped = 0;
+    var patched = 0, skipped = 0, failed = 0, stopped = 0, partial = 0;
+    const retry = new Set();
     var pending = queue.map(function (r) { return r.id; });
     var CONCURRENCY = 2;  // 同时跑两条：整体快，落状态仍然一条一条
     var running = 0;
@@ -1835,7 +1809,7 @@
       { step: shortModel(AI.model) + " · 逐条抓材料再补字段 · 单请求 " + (Number(AI.timeoutSec) || 120) + "s 超时" });
 
     function pump() {
-      if (JOB.stopped) { stopRest(); return finish(); }
+      if (JOB.stopped) { stopRest(); if (!running) finish(); return; }
       if (!pending.length && !running) return finish();
       while (running < CONCURRENCY && pending.length) runOne(pending.shift());
     }
@@ -1851,26 +1825,37 @@
       var r = byId[id];
       running++;
       jobItem(id, "run", "抓材料 + 整理…");
-      api("/api/ai/enrich", { body: { library: state, ids: [id], model: AI.model, force: !!opts.force, timeoutSec: AI.timeoutSec }, signal: aiSignal() })
+      const { title, url, type, summary, tags, stage, stars, skillName, scenario } = r;
+      const target = { id, title, url, type, summary, tags, stage, stars, skillName, scenario };
+      const original = JSON.stringify(r);
+      const library = { resources: [target], stages: state.stages.map(s => ({ name: s.name })) };
+      api("/api/ai/enrich", { body: { library, ids: [id], model: AI.model, force: !!opts.force, timeoutSec: AI.timeoutSec }, signal: aiSignal() })
         .then(function (data) {
           if (data && data.aborted) {
             var why = data.aborted === "timeout" ? "超时（" + (Number(AI.timeoutSec) || 120) + "s）" : "已停止";
-            if (data.aborted === "timeout") failed++; else stopped++;
+            if (data.aborted === "timeout") { failed++; retry.add(r.uid); } else stopped++;
             jobItem(id, data.aborted === "timeout" ? "fail" : "stop", why);
             return;
           }
           var p = (data.patches || []).filter(function (x) { return Number(x.id) === Number(id); })[0];
           if (!p) { skipped++; jobItem(id, "skip", "没抓到新信息"); return; }
-          var changed = applyAiPatch(r, p.patch);
-          if (changed.length) { patched++; jobItem(id, "ok", "＋" + changed.join("、")); }
-          else { skipped++; jobItem(id, "skip", "元信息已经齐了"); }
-          scheduleSave();
+          if (!state.resources.includes(r) || JSON.stringify(r) !== original) {
+            skipped++; jobItem(id, "skip", "内容已改变，旧结果未应用"); return;
+          }
+          const changed = applyAiPatch(r, p.patch);
+          if (p.patch.error) {
+            retry.add(r.uid);
+            if (changed.length) { partial++; jobItem(id, "fail", "部分完成 · " + changed.join("、") + " · " + p.patch.error); }
+            else { failed++; jobItem(id, "fail", p.patch.error); }
+          } else if (changed.length) { patched++; jobItem(id, "ok", "＋" + changed.join("、")); }
+          else { skipped++; jobItem(id, "skip", "没补到新信息"); }
+          if (changed.length) scheduleSave();
           if (single && !$("detail").hidden) openDetail(r.id);
         })
         .catch(function (err) {
           var note = aiErrNote(err);
           if (note === "已停止") { stopped++; jobItem(id, "stop", "已停止"); }
-          else { failed++; jobItem(id, "fail", note); }
+          else { failed++; retry.add(r.uid); jobItem(id, "fail", note); }
         })
         .then(function () {
           running--;
@@ -1886,13 +1871,22 @@
       AI.ctrl = null;
       var bits = [];
       if (stopped) bits.push("已停止 " + stopped + " 条");
-      if (patched) bits.push("补全 " + patched + " 条");
+      bits.push("补全 " + patched + " 条");
+      if (partial) bits.push("部分完成 " + partial + " 条");
+      if (retry.size) {
+        $("dock-retry").hidden = false;
+        $("dock-retry").onclick = () => {
+          const ids = state.resources.filter(r => retry.has(r.uid)).map(r => r.id);
+          if (ids.length) aiEnrich(ids, {});
+          else toast("待重试的资源已经移除");
+        };
+      }
       if (skipped) bits.push(skipped + " 条没补到新信息");
       if (failed) bits.push(failed + " 条失败");
       var summary = bits.join("，") || "没补到新东西";
       var keep = !!stopped;
-      jobEnd(summary, failed > 0, keep);
-      if (patched) { scheduleSave(); render(); }
+      jobEnd(summary, failed + partial > 0, keep);
+      if (patched || partial) render();
       if (single && !$("detail").hidden) openDetail(queue[0].id);
       toast("AI 补全：" + summary);
     }
@@ -1905,33 +1899,49 @@
       if (patch[k] && patch[k] !== r[k]) { r[k] = patch[k]; changed.push(k === "summary" ? "用途" : k === "scenario" ? "场景" : "类型"); }
     });
     if (patch.tags && patch.tags.length) { r.tags = patch.tags; changed.push("标签"); }
-    if (patch.stage) {
+    if (patch.stage && !r.stageCleared) {
       var st = state.stages.filter(function (s) { return s.name === patch.stage; })[0];
       if (st && st.id !== r.stage) { r.stage = st.id; changed.push("环节"); }
     }
     if (typeof patch.stars === "number") { r.stars = patch.stars; r.starsAt = nowIso(); r.starsSource = patch.starsSource || "github"; changed.push("star"); }
     if (patch.skillName) { r.skillName = patch.skillName; changed.push("SKILL"); }
     if (patch.repoTopics && patch.repoTopics.length) { r.repoTopics = patch.repoTopics; changed.push("topics"); }
-    if (patch.error) changed.push("（" + patch.error + "）");
-    r.pendingEnrich = false;
+    if (!changed.length) return changed;
+    r.pendingEnrich = !!patch.error;
     r.metaAt = nowIso();
     touch(r);
     return changed;
   }
 
   // 拓扑：让模型分类 + 给连线建议，页面先给预览再落地
-  function aiOrganize() {
+  async function aiOrganize() {
     if (AI.busy) { toast("上一个 AI 任务还在跑，进度在右下角"); return; }
     if (!state.resources.length) { toast("先加资源，再整理拓扑"); return; }
+    const selected = filtered();
+    if (!selected.length) { toast("当前筛选没有可整理的资源"); return; }
+    if (selected.length > 80) {
+      await ask("请缩小整理范围", "一次最多整理 80 条，请筛选资源后再试。", { cancel: "知道了" });
+      return;
+    }
+    const ids = new Set(selected.map(r => r.id));
+    const library = {
+      resources: selected.map(({ id, title, type, summary, tags, stage }) => ({ id, title, type, summary, tags, stage })),
+      stages: state.stages,
+      edges: state.edges.filter(e => ids.has(e.from) && ids.has(e.to)),
+    };
+    const before = JSON.stringify(state);
+    const approved = await ask("整理拓扑", "将用当前模型整理选中的 " + ids.size + " / " + state.resources.length +
+      " 条资源。只提交这些资源的标题、类型、用途、标签、环节和范围内关系，跨范围关系不参与。", { cancel: "取消", confirm: "开始整理" });
+    if (approved !== "confirm" || before !== JSON.stringify(state)) return;
     var btn = $("topo-ai");
     AI.busy = true;
     btn.disabled = true;
     btn.textContent = "AI 整理中…";
     aiBeginJob();
     jobStart("AI 整理拓扑", [], { indet: true, step: shortModel(AI.model) + " · 规划环节与连线 · 单请求 " + (Number(AI.timeoutSec) || 120) + "s 超时" });
-    api("/api/ai/organize", { body: { library: state, model: AI.model, timeoutSec: AI.timeoutSec }, signal: aiSignal() }).then(function (data) {
+    api("/api/ai/organize", { body: { library, model: AI.model, timeoutSec: AI.timeoutSec }, signal: aiSignal() }).then(function (data) {
       if (!data.plan) throw new Error(data.error || "模型没给出可用的方案");
-      showOrganizePlan(data.plan, data.model);
+      showOrganizePlan(data.plan, data.model, before, ids);
       jobEnd("方案已生成：连线建议 " + (data.plan.edges || []).length + " 条 · " + shortModel(data.model || AI.model));
     }).catch(function (err) {
       var note = aiErrNote(err);
@@ -1945,7 +1955,7 @@
     });
   }
 
-  function showOrganizePlan(plan, model) {
+  function showOrganizePlan(plan, model, before, ids) {
     var moved = 0;
     Object.keys(plan.assign).forEach(function (id) {
       var r = state.resources.filter(function (x) { return x.id === Number(id); })[0];
@@ -1970,11 +1980,12 @@
       if (!act) return;
       box.remove();
       if (act === "cancel") return;
-      applyOrganizePlan(plan, act === "only-edges");
+      if (before !== JSON.stringify(state)) { toast("资源已变化，请重新生成方案"); return; }
+      applyOrganizePlan(plan, act === "only-edges", ids);
     });
   }
 
-  function applyOrganizePlan(plan, onlyEdges) {
+  function applyOrganizePlan(plan, onlyEdges, ids) {
     var before = JSON.stringify({ resources: state.resources, stages: state.stages, edges: state.edges });
     var newStages = 0;
     if (!onlyEdges) {
@@ -1986,7 +1997,7 @@
       Object.keys(plan.assign).forEach(function (id) {
         var r = state.resources.filter(function (x) { return x.id === Number(id); })[0];
         var st = state.stages.filter(function (s) { return s.name === plan.assign[id]; })[0];
-        if (r && st && r.stage !== st.id) { r.stage = st.id; moved++; }
+        if (r && st && r.stage !== st.id) { r.stage = st.id; r.stageCleared = false; moved++; }
       });
       Object.keys(plan.order).forEach(function (name) {
         var st = state.stages.filter(function (s) { return s.name === name; })[0];
@@ -2002,10 +2013,12 @@
       var res = addEdge(Number(e.from), Number(e.to), e.kind, e.label);
       if (res.edge) added++;
     });
-    autoArrange();
+    if (!onlyEdges && ids.size === state.resources.length) autoArrange();
+    const applied = JSON.stringify(state);
     scheduleSave(); render();
     toast("AI 整理完成：连线 +" + added + (onlyEdges ? "" : "，环节调整 " + moved + " 条" + (newStages ? "，新环节 " + newStages + " 个" : "")),
       function () {
+        if (JSON.stringify(state) !== applied) { toast("资源已变化，无法直接撤销，请检查备份"); return; }
         var snap = JSON.parse(before);
         state.resources = snap.resources;
         state.stages = snap.stages;
@@ -2087,128 +2100,7 @@
     document.documentElement.dataset.theme = theme;
     ui.theme = theme;
     paintThemeBtn();
-    if (save) { scheduleSave(); toast("已切到" + (theme === "dark" ? "深色" : "浅色") + "主题"); }
-  }
-
-  /* --- agent prompt builder (mirrors lib.js buildAgentPrompt) --- */
-  // Group resources by research stage and, within a stage, separate Skill /
-  // prompt / other so an agent can scan by capability and pick one.
-  function buildAgentPrompt(opts) {
-    opts = opts || {};
-    var scope = opts.scope || "filtered";
-    var includePrompts = opts.includePrompts !== false;
-    var includeRelations = opts.includeRelations !== false;
-    var includeUnused = !!opts.includeUnused;
-    var intro = (opts.intro || "").trim() ||
-      "以下是我的科研资源库清单。请在需要时优先选用其中的 Skill / 提示词，并说明你用了哪一项。";
-
-    var list;
-    if (scope === "all") list = state.resources.slice();
-    else if (scope === "selected") list = state.resources.filter(function (r) { return batch.selected[r.id]; });
-    else if (scope === "skills") list = filtered().filter(function (r) { return r.type === "Skill"; });
-    else list = filtered();
-    if (!includeUnused) list = list.filter(function (r) { return r.status !== "已弃用"; });
-    list = sorted(list);
-    if (!list.length) return "";
-
-    var lines = [];
-    lines.push("# 科研资源库");
-    lines.push("");
-    lines.push(intro);
-    lines.push("");
-
-    var groups = new Map();
-    list.forEach(function (r) {
-      var key = r.stage || "__none__";
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(r);
-    });
-    var stageOrder = (state.stages || []).map(function (s) { return s.id; });
-    var ordered = stageOrder.filter(function (id) { return groups.has(id); })
-      .concat([...groups.keys()].filter(function (k) { return k !== "__none__" && stageOrder.indexOf(k) < 0; }));
-    if (groups.has("__none__")) ordered.push("__none__");
-
-    ordered.forEach(function (key) {
-      var items = groups.get(key) || [];
-      if (!items.length) return;
-      lines.push("## " + (key === "__none__" ? "未归类" : stageName(key)) + "（" + items.length + " 项）");
-      lines.push("");
-      var skills = items.filter(function (r) { return r.type === "Skill"; });
-      var promptItems = includePrompts ? items.filter(function (r) { return r.type === "提示词"; }) : [];
-      var others = items.filter(function (r) { return r.type !== "Skill" && r.type !== "提示词"; });
-
-      if (skills.length) {
-        lines.push("### 可用 Skill");
-        lines.push("");
-        skills.forEach(function (r) {
-          // A repo may bundle several skills: show the repo name plus the
-          // concrete skill name when they differ.
-          var label = (r.skillName && r.skillName !== r.title)
-            ? r.title + "（内含 skill：" + r.skillName + "）"
-            : (r.skillName || r.title);
-          lines.push("- **" + label + "**" + (r.stars != null ? "（★ " + r.stars + "）" : "") +
-            (r.url ? " — " + r.url : ""));
-          var bits = [];
-          if (r.summary) bits.push(r.summary);
-          if (r.scenario) bits.push("场景：" + r.scenario);
-          if ((r.tags || []).length) bits.push("标签：" + (r.tags || []).join("、"));
-          if (bits.length) lines.push("  - " + bits.join("；"));
-        });
-        lines.push("");
-      }
-      if (promptItems.length) {
-        lines.push("### 可用提示词");
-        lines.push("");
-        promptItems.forEach(function (r) {
-          lines.push("- **" + r.title + "**" + (r.url ? " — " + r.url : ""));
-          if (r.summary) lines.push("  - 用途：" + r.summary);
-          if (r.prompt) {
-            lines.push("  - 内容：");
-            lines.push("    ```");
-            String(r.prompt).trim().split("\n").forEach(function (l) { lines.push("    " + l); });
-            lines.push("    ```");
-          }
-        });
-        lines.push("");
-      }
-      if (others.length) {
-        lines.push("### 其他资源");
-        lines.push("");
-        others.forEach(function (r) {
-          var meta = [];
-          if (r.stars != null) meta.push("★ " + r.stars);
-          if (r.status) meta.push(r.status);
-          if ((r.tags || []).length) meta.push((r.tags || []).join("、"));
-          lines.push("- **" + r.title + "**（" + r.type + (meta.length ? " · " + meta.join(" · ") : "") + "）" +
-            (r.url ? " — " + r.url : ""));
-          if (r.summary) lines.push("  - " + r.summary);
-        });
-        lines.push("");
-      }
-    });
-
-    if (includeRelations) {
-      var inScope = {};
-      list.forEach(function (r) { inScope[r.id] = true; });
-      var edges = (state.edges || []).filter(function (e) { return inScope[e.from] && inScope[e.to]; });
-      if (edges.length) {
-        lines.push("## 资源关系");
-        lines.push("");
-        var titleOf = function (id) {
-          var r = state.resources.filter(function (x) { return x.id === id; })[0];
-          return r ? (r.skillName || r.title) : "#" + id;
-        };
-        edges.forEach(function (e) {
-          lines.push("- " + titleOf(e.from) + " → " + titleOf(e.to) + "（" +
-            (EDGE_KINDS[e.kind] || e.kind) + (e.label ? "：" + e.label : "") + "）");
-        });
-        lines.push("");
-      }
-    }
-
-    lines.push("---");
-    lines.push("资源总数：" + list.length + "。需要更多细节时，可直接读取对应 URL 或让我补充。");
-    return lines.join("\n");
+    if (save) { savePreference("theme", theme); toast("已切到" + (theme === "dark" ? "深色" : "浅色") + "主题"); }
   }
 
   // Show the list of resources still waiting for agent-side enrichment plus a
@@ -2238,16 +2130,19 @@
     var scopeEl = document.querySelector('input[name="prompt-scope"]:checked');
     var scope = scopeEl ? scopeEl.value : "filtered";
     var intro = $("prompt-intro").value.trim();
-    var text = buildAgentPrompt({
-      scope: scope,
-      intro: intro,
+    var list = scope === "all" ? state.resources : scope === "selected"
+      ? state.resources.filter(r => batch.selected[r.id]) : filtered();
+    if (scope === "skills") list = list.filter(r => r.type === "Skill");
+    if (!$("prompt-include-unused").checked) list = list.filter(r => r.status !== "已弃用");
+    var text = buildAgentPrompt(state, {
+      ids: list.map(r => r.id), intro, sort: ui.sort, includeUnused: true,
       includePrompts: $("prompt-include-prompts").checked,
-      includeRelations: $("prompt-include-relations").checked,
-      includeUnused: $("prompt-include-unused").checked
+      includeRelations: $("prompt-include-relations").checked
     });
     $("prompt-text").value = text;
+    $("prompt-copy").disabled = !text;
     var scopeName = { filtered: "当前筛选", all: "全部", skills: "仅 Skill", selected: "选中项" }[scope] || scope;
-    var count = text ? (text.match(/^- \*\*/gm) || []).length : 0;
+    var count = list.length;
     $("prompt-stats").textContent = text
       ? "范围：" + scopeName + " · 收录 " + count + " 项 · 共 " + text.length + " 字符"
       : "当前范围没有资源可生成。换一个范围或先添加资源。";
@@ -2317,6 +2212,7 @@
       })[0];
       if (existing) { idMap[r.id] = existing.id; skipped++; return; }
       var copy = JSON.parse(JSON.stringify(r));
+      copy.uid = newId();
       copy.id = state.resources.reduce(function (mx, x) { return Math.max(mx, x.id || 0); }, 0) + 1;
       copy.url = url;
       copy.collectionId = colMap[r.collectionId] !== undefined ? colMap[r.collectionId] : null;
@@ -2389,7 +2285,7 @@
             (p.collections || []).length + " 个集合；其中 " + dup + " 条与现有重复（合并模式会跳过）。";
         } catch (e) { $("io-preview").textContent = ""; }
       });
-      $("io-do-import").addEventListener("click", function () {
+      $("io-do-import").addEventListener("click", async function () {
         var parsed;
         try { parsed = JSON.parse($("io-text").value); } catch (e) { toast("JSON 解析失败"); return; }
         if (!parsed || !Array.isArray(parsed.resources)) {
@@ -2397,13 +2293,14 @@
         }
         var replace = document.querySelector('input[name="io-mode"]:checked').value === "replace";
         if (replace) {
-          if (!confirm("用导入的 " + parsed.resources.length + " 条资源整体替换当前库？")) return;
+          if (await ask("整体替换当前资源库？", "将用导入的 " + parsed.resources.length + " 条替换当前 " +
+            state.resources.length + " 条，提交前会自动备份。", { cancel: "取消", confirm: "确认替换" }) !== "confirm") return;
           state = { version: 1, collections: parsed.collections || [], resources: parsed.resources,
             stages: parsed.stages, edges: parsed.edges };
           migrate(state);
           backfillIcons(state, window.__SEED__ || {});
           closePanels();
-          scheduleSave(); render(); toast("已替换导入 " + parsed.resources.length + " 条");
+          scheduleSave(null, true); render(); toast("已替换导入 " + parsed.resources.length + " 条");
         } else {
           var res = importMerge(parsed);
           backfillIcons(state, window.__SEED__ || {});
@@ -2469,22 +2366,10 @@
   };
   var LANE_W = 238, NODE_W = 198, NODE_H = 66, NODE_GAP = 20, LANE_HEAD = 58, PAD = 26;
 
-  function topoVisible() {
-    return state.resources.filter(function (r) {
-      if (filter.collectionId !== undefined && r.collectionId !== filter.collectionId) return false;
-      if (filter.pinnedOnly && !r.pinned) return false;
-      if (filter.type && r.type !== filter.type) return false;
-      if (filter.status && r.status !== filter.status) return false;
-      if (filter.tag && (r.tags || []).indexOf(filter.tag) < 0) return false;
-      return true;
-    });
-  }
+  function topoVisible() { return filtered(); }
   function searchMatchIds() {
-    var pq = parseQuery(filter.q);
-    if (!pq.terms.length && !pq.tag && !pq.type && !pq.status && !pq.collection) return null;
-    var set = {};
-    filtered().forEach(function (r) { set[r.id] = true; });
-    return set;
+    if (!filter.q) return null;
+    return Object.fromEntries(filtered().map(r => [r.id, true]));
   }
   function layoutTopo() {
     var visible = topoVisible();
@@ -2593,7 +2478,7 @@
     canvas.style.height = topo.height + "px";
     canvas.innerHTML = laneHtml + svg.join("") + nodeHtml +
       (lanes.every(function (l) { return !l.nodes.length; })
-        ? '<div class="topo-empty">还没有资源。先在资源库添加，再回来连成拓扑。</div>' : "");
+        ? '<div class="topo-empty">' + (state.resources.length ? "当前筛选没有结果，请清除筛选。" : "还没有资源，请添加第一条资源。") + '</div>' : "");
     applyTopoTransform();
     if (!topo.fitted) { fitTopo(); topo.fitted = true; }
     wireTopoNodes();
@@ -3002,6 +2887,7 @@
     others.forEach(function (x, i) { x.nodeOrder = i; });
     var changedStage = (r.stage || null) !== lane.id;
     r.stage = lane.id;
+    r.stageCleared = !lane.id;
     touch(r);
     scheduleSave(); render();
     if (changedStage) toast("已移到环节「" + lane.name + "」");
@@ -3132,11 +3018,11 @@
       row.querySelector(".s-right").addEventListener("click", function () {
         if (moveStage(id, "right")) { scheduleSave(); render(); renderStagePanel(); }
       });
-      row.querySelector(".s-del").addEventListener("click", function () {
+      row.querySelector(".s-del").addEventListener("click", async function () {
         var st = stageById(id);
         var n = state.resources.filter(function (r) { return r.stage === id; }).length;
-        if (!confirm("删除环节「" + st.name + "」？" +
-          (n ? "其中 " + n + " 条资源会变为「未归类」，不会删除资源。" : ""))) return;
+        if (await ask("删除环节「" + st.name + "」？", "其中 " + n + " 条资源会变为未归类。",
+          { cancel: "取消", confirm: "删除环节" }) !== "confirm") return;
         var res = deleteStage(id);
         scheduleSave(); render(); renderStagePanel();
         toast("已删除环节「" + res.name + "」");
@@ -3225,7 +3111,7 @@
   }
   function boot(library, savedUi) {
     state = library;
-    if (dropStaleStatus(state)) scheduleSave();
+    dropStaleStatus(state);
     if (!booted) {
       if (savedUi && (savedUi.view === "card" || savedUi.view === "list")) ui.view = savedUi.view;
       if (savedUi && savedUi.sort) ui.sort = savedUi.sort;
@@ -3246,21 +3132,24 @@
       $("search-clear").hidden = !e.target.value;
       render();
     });
+    $("scope-clear").onclick = clearFilters;
     $("search-clear").addEventListener("click", function () {
       $("search").value = ""; filter.q = ""; $("search-clear").hidden = true; render();
       $("search").focus();
     });
     $("type-filter").addEventListener("change", function (e) { filter.type = e.target.value; render(); });
-    $("sort").addEventListener("change", function (e) { ui.sort = e.target.value; scheduleSave(); render(); });
-    $("view-card").addEventListener("click", function () { ui.view = "card"; scheduleSave(); render(); });
-    $("view-list").addEventListener("click", function () { ui.view = "list"; scheduleSave(); render(); });
+    $("sort").addEventListener("change", function (e) { ui.sort = e.target.value; savePreference("sort", ui.sort); render(); });
+    $("view-card").addEventListener("click", function () { ui.view = "card"; savePreference("view", ui.view); render(); });
+    $("view-list").addEventListener("click", function () { ui.view = "list"; savePreference("view", ui.view); render(); });
     function syncPromptMode() {
       var isPrompt = $("add-type").value === "提示词";
       $("add-prompt-wrap").hidden = !isPrompt;
       $("add-text").closest("label").hidden = isPrompt;
       $("add-preview-btn").hidden = isPrompt;
-      $("add-preview").hidden = isPrompt;
+      $("add-preview").hidden = false;
     }
+    $("add-type").addEventListener("change", invalidateParse);
+    for (const id of ["add-text", "add-prompt"]) $(id).addEventListener("input", invalidateParse);
     $("add-type").addEventListener("change", syncPromptMode);
     syncPromptMode();
     $("add-btn").addEventListener("click", function () {
@@ -3269,7 +3158,9 @@
     });
     $("add-cancel").addEventListener("click", closePanels);
     $("add-preview-btn").addEventListener("click", function () {
+      invalidateParse();
       var entries = parsePaste($("add-text").value);
+      if (addDraft && entries.length) addDraft = { key: addKey(), version: parseVersion, entries };
       renderAddPreview(entries);
       $("add-notice").textContent = entries.length
         ? "解析出 " + entries.length + " 条，勾选后确认导入。" : "没有可解析的内容。";
@@ -3334,12 +3225,12 @@
     wireBatch();
     wireTopo();
     $("mode-library").addEventListener("click", function () {
-      ui.mode = "library"; scheduleSave(); render();
+      ui.mode = "library"; savePreference("mode", ui.mode); render();
     });
     $("mode-topo").addEventListener("click", function () {
       ui.mode = "topo";
       topo.fitted = false;          // 换了版式（铺满整屏）要重新适应宽度
-      scheduleSave(); render();
+      savePreference("mode", ui.mode); render();
     });
     // 窗口尺寸变了（拓扑图是铺满整屏的）——重新适配一次，别让画布比例跑偏
     var resizeTimer = null;
@@ -3349,41 +3240,64 @@
       resizeTimer = setTimeout(function () { topo.fitted = false; renderTopo(); }, 150);
     });
 
-    var seed = window.__SEED__ || { version: 1, collections: [], resources: [] };
-    $("save-state").textContent = "加载中…";
-    applyShell();          // 主题 / magpie 设计令牌（带路页通过查询串传过来）
+    applyShell();
     paintThemeBtn();
-    if (window.matchMedia) {
-      var mq = matchMedia("(prefers-color-scheme: dark)");
-      if (mq.addEventListener) mq.addEventListener("change", function () { if (!ui.theme) paintThemeBtn(); });
-    }
     wireAi();
-    api("/api/bootstrap").then(function (data) {
-      AI.models = (data.ai && data.ai.models) || [];
-      AI.error = (data.ai && data.ai.error) || "";
-      if (data.ai && data.ai.model && !AI.model) AI.model = data.ai.model;
-      if (data.settings && data.settings.aiAuto === false) AI.auto = false;
-      if (data.settings && data.settings.aiModel) AI.model = data.settings.aiModel;
-      if (data.settings && Number(data.settings.aiTimeoutSec) >= 15) AI.timeoutSec = Number(data.settings.aiTimeoutSec);
-      renderAiControls();
-      var library = data.library;
-      if (library && Array.isArray(library.resources)) {
-        var warm = { version: 1, collections: library.collections || [],
-          resources: library.resources, stages: library.stages, edges: library.edges };
-        var changed = migrate(warm) + backfillIcons(warm, seed);
-        boot(warm, data.ui, data.settings);
-        if (changed > 0) scheduleSave();
-        else $("save-state").textContent = "已保存";
-        // 起来之后后台补真图标（URL favicon / GitHub 作者头像），不挡首屏
-        setTimeout(function () { hydrateIcons({}); }, 700);
-      } else {
-        boot(seed);
-        scheduleSave();
-      }
-    }).catch(function (err) {
-      boot(seed);
-      $("save-state").textContent = "连不上插件服务：" + (err.message || err);
-      toast("没连上本地服务（127.0.0.1 端口被占用或服务没起来），当前是种子数据预览");
-    });
+    $("backups-btn").onclick = showBackups;
+    startPage();
   });
+
+  async function startPage() {
+    $("save-state").textContent = "加载中…";
+    try {
+      const data = await api("/api/bootstrap");
+      if (!data.revision || !Array.isArray(data.library?.resources)) throw new Error("本地服务版本不匹配，请重启插件");
+      AI.auto = data.settings?.aiAuto !== false;
+      AI.model = data.settings?.aiModel || "";
+      AI.timeoutSec = Number(data.settings?.aiTimeoutSec) || 120;
+      renderAiControls();
+      boot(data.library, data.ui);
+      baseLibrary = structuredClone(state);
+      revision = data.revision;
+      $("save-state").textContent = "已保存";
+    } catch (err) {
+      revision = null;
+      $("save-state").textContent = "只读，未加载资源库";
+      const choice = await ask("无法打开资源库", err.message + "。已停止写入，请重试或检查备份。",
+        { backups: "查看备份", confirm: "重试" });
+      if (choice === "backups") await showBackups();
+      if (err.status === 403) location.reload();
+      else startPage();
+      return;
+    }
+
+    const saved = history.state?.researchLibraryDraft;
+    if (saved?.base && saved?.draft) {
+      const diff = changesSince(state, saved.draft);
+      if (Object.keys(diff).length) {
+        const decision = await ask("发现未确认的草稿", "可继续核对本页上次提交的内容。已保存的数据不会自动被替换。",
+          { discard: "放弃草稿", confirm: "检查并恢复" });
+        if (decision === "confirm") {
+          const latest = { library: state, revision };
+          baseLibrary = saved.base;
+          state = saved.draft;
+          replacing = !!saved.replacing;
+          if (saved.revision !== revision) await resolveConflict(latest);
+          else replaceView(state);
+          scheduleSave();
+        } else rememberDraft(null);
+      } else rememberDraft(null);
+    }
+    document.querySelector(".wrap").inert = false;
+    window.addEventListener("focus", syncWhenIdle);
+    document.addEventListener("visibilitychange", syncWhenIdle);
+    setInterval(syncWhenIdle, 5000);
+    api("/api/models").then(m => {
+      AI.models = m.list || [];
+      AI.error = m.error || "";
+      AI.model ||= m.model || "";
+      renderAiControls();
+    }).catch(err => { AI.error = err.message; renderAiControls(); });
+    setTimeout(() => { if (!writing) hydrateIcons({}).catch(() => {}); }, 700);
+  }
 })();

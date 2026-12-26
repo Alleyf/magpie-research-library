@@ -60,5 +60,6 @@
   "main": "./index.js",
   "name": "magpie-research-library",
   "type": "module",
-  "version": "0.8.6"
+  "scripts": { "test": "node --test tests/*.test.js" },
+  "version": "0.8.7"
 }
