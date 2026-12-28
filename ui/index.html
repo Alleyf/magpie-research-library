@@ -189,6 +189,19 @@
         <p class="hint">开始后进度在右下角的进度卡里：逐条显示进行中 / 完成 / 跳过，不用在这里等。</p>
       </section>
 
+      <section id="job-panel" class="panel" hidden>
+        <h2 id="job-panel-title">AI 任务</h2>
+        <p id="job-panel-meta" class="hint"></p>
+        <pre id="job-panel-summary" class="job-full-text"></pre>
+        <pre id="job-panel-error" class="job-full-text job-full-err" hidden></pre>
+        <ul id="job-panel-list" class="job-full-list"></ul>
+        <div class="row">
+          <button type="button" id="job-copy">复制结果</button>
+          <span class="spacer"></span>
+          <button type="button" id="job-close">关闭</button>
+        </div>
+      </section>
+
       <section id="ai-panel" class="panel" hidden>
         <h2>AI 设置</h2>
         <p class="hint">用的是 magpie 里已经配好的模型（请求走 magpie 自己的本地网关，计入你正在用的那个账号）。下面按供应商分组列出网关当前能用的全部模型，选谁就用谁。</p>
@@ -217,6 +230,7 @@
         <div class="row">
           <button type="button" id="ai-test">测试连接</button>
           <button type="button" id="ai-refresh-models">刷新模型列表</button>
+          <button type="button" id="ai-job-btn">上一个任务结果</button>
           <span class="spacer"></span>
           <button type="button" id="ai-close">关闭</button>
         </div>
@@ -280,6 +294,7 @@
     <span id="dock-title" class="dock-title">AI 任务</span>
     <span class="spacer"></span>
     <span id="dock-elapsed" class="dock-elapsed">0s</span>
+    <button id="dock-more" type="button" class="dock-btn dock-wide" title="看完整的任务结果">详情</button>
     <button id="dock-stop" type="button" class="dock-btn dock-stop" title="停止这个任务" hidden>停止</button>
     <button id="dock-min" type="button" class="dock-btn" title="收起 / 展开">▾</button>
     <button id="dock-x" type="button" class="dock-btn" title="关闭进度卡">✕</button>

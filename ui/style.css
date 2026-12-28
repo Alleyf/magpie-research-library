@@ -700,6 +700,27 @@ body.detail-open .dock { right: 462px; }
 .dock-list li.skip .s { color: var(--faint); }
 .dock-list li.fail .s { color: var(--danger); }
 .dock.collapsed .dock-list, .dock.collapsed #dock-meta { display: none; }
+/* v0.8.9：卡片只放得下一行 —— 「详情」按钮 + 弹窗里看全文 */
+.dock-btn.dock-wide { width: auto; padding: 0 7px; font-size: 11.5px; }
+#dock-step { cursor: pointer; }
+.job-full-text {
+  margin: 0 0 12px; padding: 10px 12px; border-radius: 10px;
+  background: var(--line-soft); color: var(--ink);
+  font-size: 12.5px; line-height: 1.6; font-family: inherit;
+  white-space: pre-wrap; word-break: break-word;
+  max-height: 34vh; overflow: auto; user-select: text;
+}
+.job-full-list { list-style: none; margin: 0 0 12px; padding: 0; max-height: 40vh; overflow-y: auto; }
+.job-full-list li {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 8px 10px; margin-bottom: 6px;
+  border: 1px solid var(--line-soft); border-radius: 10px; font-size: 12.5px;
+}
+.job-full-list li .fj-name { font-weight: 600; }
+.job-full-list li .fj-note { color: var(--muted); white-space: pre-wrap; word-break: break-word; user-select: text; }
+.job-full-list li.fail .fj-note { color: var(--danger); }
+.job-full-text.job-full-err { color: var(--danger); max-height: 30vh; }
+.job-full-list li.skip .fj-note, .job-full-list li.wait .fj-note { color: var(--faint); }
 .dock.done #dock-spin { display: none; }
 .spin {
   flex: none; width: 12px; height: 12px; border-radius: 50%;

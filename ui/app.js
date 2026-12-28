@@ -52,13 +52,29 @@
         var data = {};
         try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { error: text.slice(0, 200) }; }
         if (!res.ok) {
-          var err = new Error(data.error || ("HTTP " + res.status));
+          var err = new Error(errText(data, res.status));
           err.status = res.status;
+          err.detail = text || "";   // 原始返回留着，任务详情弹窗里能看到全文
           throw err;
         }
         return data;
       });
     });
+  }
+  // 服务端有时把上游网关的报错整段塞进 error（对象套对象），
+  // 直接 new Error(obj) 只会得到 "[object Object]" —— 这里捋成人话。
+  function errText(data, status) {
+    var e = data && data.error;
+    if (typeof e === "string" && e) return e;
+    if (e && typeof e === "object") {
+      var inner = e.error && typeof e.error === "object" ? e.error : null;
+      var bits = [e.message, inner && inner.message].filter(function (x) { return typeof x === "string" && x; });
+      var s = bits.join(" · ");
+      if (s) return s + (e.code ? "（" + e.code + "）" : "");
+      try { return JSON.stringify(e); } catch (x) { /* 忽略 */ }
+    }
+    if (typeof data === "string" && data) return data.slice(0, 300);
+    return "HTTP " + status;
   }
 
   function $(id) { return document.getElementById(id); }
@@ -78,7 +94,7 @@
     });
   }
   /* --- 设置面板统一收进模态窗（v0.7.4：不再向下展开把列表挤走） --- */
-  var PANEL_IDS = ["stage-panel", "manage-panel", "add-panel", "enrich-panel", "ai-panel", "prompt-panel", "io-panel"];
+  var PANEL_IDS = ["stage-panel", "manage-panel", "add-panel", "enrich-panel", "ai-panel", "job-panel", "prompt-panel", "io-panel"];
   function mountPanels() {
     var body = $("modal-body");
     if (!body) return;
@@ -107,7 +123,7 @@
   function panelOpen() { return !!$("modal") && !$("modal").hidden; }
 
   /* --- AI 任务进度卡：固定在右下角，页面滚到哪都看得见 --- */
-  var JOB = { on: false, indet: false, total: 0, done: 0, startedAt: 0, timer: null, hideTimer: null, items: [], stopped: false };
+  var JOB = { on: false, indet: false, total: 0, done: 0, startedAt: 0, endedAt: 0, timer: null, hideTimer: null, items: [], stopped: false, title: "", step: "", summary: "", failed: false, model: "", error: "", detail: "" };
   var JOB_DONE = { ok: 1, skip: 1, fail: 1, stop: 1 };
   function jobStart(title, items, opts) {
     opts = opts || {};
@@ -119,6 +135,14 @@
     JOB.total = (items || []).length;
     JOB.done = 0;
     JOB.startedAt = Date.now();
+    JOB.endedAt = 0;
+    JOB.title = title || "AI 任务";
+    JOB.step = opts.step || "";
+    JOB.summary = "";
+    JOB.failed = false;
+    JOB.error = "";
+    JOB.detail = "";
+    JOB.model = opts.model || "";
     JOB.items = (items || []).map(function (it) {
       return { id: it.id, name: it.name || String(it.id), status: "wait", note: "" };
     });
@@ -169,12 +193,16 @@
     renderDock();
   }
   function jobStep(text) {
+    JOB.step = text || "";
     var el = $("dock-step");
-    if (el) el.textContent = text || "";
+    if (el) { el.textContent = JOB.step; el.title = JOB.step; }   // 悬停能看全，点开有完整面板
   }
   function jobEnd(summary, failed, keep) {
     var d = $("dock");
     JOB.on = false;
+    JOB.endedAt = Date.now();
+    JOB.summary = summary || "";
+    JOB.failed = !!failed;
     clearInterval(JOB.timer);
     JOB.timer = null;
     if ($("dock-stop")) $("dock-stop").hidden = true;
@@ -201,6 +229,69 @@
       $("dock").hidden = true;
     });
     if ($("dock-stop")) $("dock-stop").addEventListener("click", stopAiJob);
+    // v0.8.9：小卡片只放得下一行，结果/报错看不全 —— 点「详情」或卡片空白处弹窗看全文
+    if ($("dock-more")) $("dock-more").addEventListener("click", function (e) { e.stopPropagation(); showJobPanel(); });
+    if ($("dock")) $("dock").addEventListener("click", function (e) {
+      if (e.target.closest("button")) return;
+      showJobPanel();
+    });
+    if ($("job-close")) $("job-close").addEventListener("click", closePanels);
+    if ($("job-copy")) $("job-copy").addEventListener("click", function (e) { copyText(jobPlainText(), e.target); });
+    if ($("ai-job-btn")) $("ai-job-btn").addEventListener("click", function () { showJobPanel(); });
+  }
+
+  /* --- AI 任务完整结果：小卡片放不下就弹窗（v0.8.9） --- */
+  var JOB_STATUS = { wait: "待处理", run: "进行中", ok: "完成", skip: "跳过", fail: "失败", stop: "已停止", done: "完成" };
+  function jobStatusLabel() {
+    if (JOB.on) return "进行中";
+    if (JOB.stopped) return "已停止";
+    return JOB.failed ? "失败" : "完成";
+  }
+  function jobElapsedSec() {
+    var end = JOB.endedAt || Date.now();
+    return JOB.startedAt ? Math.round((end - JOB.startedAt) / 1000) : 0;
+  }
+  function jobPlainText() {
+    var lines = [];
+    lines.push(JOB.title || "AI 任务");
+    lines.push([jobStatusLabel(), jobElapsedSec() + "s", JOB.model ? shortModel(JOB.model) : "",
+      JOB.items.length ? JOB.items.length + " 条" : ""].filter(Boolean).join(" · "));
+    if (JOB.summary || JOB.step) { lines.push(""); lines.push(JOB.summary || JOB.step); }
+    if (JOB.error && (JOB.summary || "").indexOf(JOB.error.slice(0, 30)) < 0) { lines.push(""); lines.push("完整报错："); lines.push(JOB.error); }
+    if (JOB.detail) { lines.push(""); lines.push("原始返回："); lines.push(JOB.detail); }
+    if (JOB.items.length) {
+      lines.push("");
+      lines.push("—— 明细 ——");
+      JOB.items.forEach(function (it, i) {
+        var note = it.note || JOB_STATUS[it.status] || "";
+        lines.push((i + 1) + ". " + it.name + (note ? " — " + note : ""));
+      });
+    }
+    return lines.join("\n");
+  }
+  function showJobPanel() {
+    if (!JOB.startedAt) { toast("还没有跑过 AI 任务"); return; }
+    $("job-panel-title").textContent = JOB.title || "AI 任务";
+    $("job-panel-meta").textContent = [jobStatusLabel(), jobElapsedSec() + "s",
+      JOB.model ? shortModel(JOB.model) : "", JOB.items.length ? JOB.items.length + " 条" : ""]
+      .filter(Boolean).join(" · ");
+    $("job-panel-summary").textContent = JOB.summary || JOB.step || "（这次任务没有附加说明）";
+    var extra = [];
+    if (JOB.error && JOB.summary.indexOf(JOB.error.slice(0, 30)) < 0) extra.push("完整报错：\n" + JOB.error);
+    if (JOB.detail) extra.push("原始返回：\n" + JOB.detail);
+    if ($("job-panel-error")) {
+      $("job-panel-error").textContent = extra.join("\n\n");
+      $("job-panel-error").hidden = !extra.length;
+    }
+    var longText = (JOB.summary || "") + "\n" + (JOB.error || "");
+    if ($("job-panel-list")) $("job-panel-list").classList.toggle("has-error", JOB.failed && longText.length > 0);
+    $("job-panel-list").innerHTML = JOB.items.map(function (it) {
+      var note = it.note || JOB_STATUS[it.status] || "";
+      return '<li class="' + esc(it.status) + '"><span class="fj-name">' + esc(it.name) + "</span>" +
+        '<span class="fj-note">' + esc(note) + "</span></li>";
+    }).join("");
+    if (!JOB.items.length) $("job-panel-list").innerHTML = '<li><span class="fj-note">这次任务是单个请求，没有逐条明细。</span></li>';
+    openPanel("job-panel");
   }
 
   /* --- AI 任务的中断与超时（v0.7.5） --- */
@@ -232,12 +323,15 @@
   // 把 AbortError / TimeoutError 翻译成条目备注
   function aiErrNote(err) {
     var n = (err && err.name) || "";
+    // 原始返回（可能是一整段上游报错 JSON）留给任务详情弹窗
+    JOB.detail = err && err.detail ? String(err.detail) : "";
     if (JOB.stopped || n === "AbortError") return "已停止";
     if (n === "TimeoutError") return "超时（" + (Number(AI.timeoutSec) || 120) + "s）";
     var msg = String((err && err.message) || err);
+    JOB.error = msg;   // 不截断的那份，给详情弹窗
     if (/已停止/.test(msg)) return "已停止";
     if (/超时/.test(msg)) return msg.slice(0, 40);
-    return msg.slice(0, 48);
+    return msg.slice(0, 220);   // 卡片自己会省略号截断；详情弹窗里要能读到完整句子
   }
 
   function collectionById(id) {
@@ -2017,6 +2111,7 @@
       renderAddPreview(entries);
       stashAddDraft(entries);   // 落盘：关窗口/刷新页面后还能捡回来
       $("add-notice").textContent = "AI 解析完成：" + (data.items || []).length + " 条 · " + shortModel(data.model || AI.model);
+      JOB.model = data.model || AI.model || "";
       jobEnd("解析完成：" + (data.items || []).length + " 条 · " + shortModel(data.model || AI.model));
     }).catch(function (err) {
       var note = aiErrNote(err);
@@ -2160,6 +2255,7 @@
     api("/api/ai/organize", { body: { library: state, model: AI.model, timeoutSec: AI.timeoutSec }, signal: aiSignal() }).then(function (data) {
       if (!data.plan) throw new Error(data.error || "模型没给出可用的方案");
       showOrganizePlan(data.plan, data.model);
+      JOB.model = data.model || AI.model || "";
       jobEnd("方案已生成：连线建议 " + (data.plan.edges || []).length + " 条 · " + shortModel(data.model || AI.model));
     }).catch(function (err) {
       var note = aiErrNote(err);
