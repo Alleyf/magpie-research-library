@@ -395,7 +395,7 @@
   // 该不该让模型补：本地就能判断的缺口（没有用途 / 没有标签 / 没分环节）+ 远程缺口
   function needsAiEnrich(r) {
     if (!r) return false;
-    if (r.url && (!r.summary || !(r.tags || []).length || !r.stage)) return true;
+    if (r.url && (!r.summary || !(r.tags || []).length || !stagesOf(r).length)) return true;
     return needsEnrich(r);
   }
   // Which fields are still missing for a resource.
@@ -634,8 +634,13 @@
         seen[key] = true;
         return draft;
       }
+      // v0.8.7：只贴了一条链接（哪怕整段只有一行、前后没别的）也要认成链接资源，
+      // 否则「元信息的链接」会空着，图标 / star / AI 补全都无从下手
+      var linkHits = unit.match(/https?:\/\/[^\s"'<>]+/g) || [];
+      var loneLink = !perLine && lines.length === 1 && linkHits.length === 1 &&
+        unit.replace(linkHits[0], "").replace(/[()（）\[\]<>、,，。:：;；\-|·\s]/g, "").length <= 40;
       var mdx = unit.match(/\[([^\]]{1,120})\]\((https?:\/\/[^)\s]+)\)/);
-      var m = mdx ? [mdx[2]] : (perLine ? unit.match(/https?:\/\/[^\s"'<>]+/) : null);
+      var m = mdx ? [mdx[2]] : (perLine ? unit.match(/https?:\/\/[^\s"'<>]+/) : (loneLink ? [linkHits[0]] : null));
       if (!m) {
         return {
           raw: unit, url: "", title: u.hint || mdTitle(unit), type: "笔记", source: "",
@@ -648,11 +653,13 @@
         return r.url && canonicalizeUrl(r.url) === url;
       });
       seen[url] = true;
-      var title = mdx ? mdx[1].replace(/[*_`]/g, "").trim() : (perLine ? (u.hint || d.title) : mdTitle(unit));
+      var linkOnly = perLine || loneLink;
+      var title = mdx ? mdx[1].replace(/[*_`]/g, "").trim()
+        : (linkOnly ? (u.hint || d.title) : mdTitle(unit));
       return {
         raw: unit, url: url, title: title,
-        type: perLine ? d.type : "笔记", source: d.source, tags: d.tags || [],
-        notes: perLine ? "" : unit, duplicate: dup
+        type: linkOnly ? d.type : "笔记", source: d.source, tags: d.tags || [],
+        notes: linkOnly ? "" : unit, duplicate: dup
       };
     });
   }
@@ -749,6 +756,20 @@
     return (state.stages || []).filter(function (x) { return x.id === id; })[0] || null;
   }
   function stageName(id) { var st = stageById(id); return st ? st.name : "未归类"; }
+  // v0.8.7：一个资源可同时挂在多个科研环节（拓扑图里跨泳道出现）。
+  // r.stages 是真相源，r.stage 只是「主环节」= stages[0]，给老代码和 agent 工具用。
+  function stagesOf(r) {
+    var list = Array.isArray(r.stages) ? r.stages.filter(function (s) { return !!stageById(s); }) : [];
+    if (!list.length && r.stage && stageById(r.stage)) list = [r.stage];
+    return list;
+  }
+  function setResourceStages(r, ids) {
+    var ordered = [];
+    sortedStages().forEach(function (st) { if (ids.indexOf(st.id) >= 0) ordered.push(st.id); });
+    r.stages = ordered;
+    r.stage = ordered[0] || null;
+    touch(r);
+  }
   function sortedStages() {
     return (state.stages || []).slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
   }
@@ -801,12 +822,17 @@
     var prevStages = state.stages;
     state.stages = library.stages;
     library.resources.forEach(function (r) {
-      if (r.stage && !stageIds[r.stage]) { r.stage = null; changed++; }
-      if (!r.stage) {
+      // 多环节收敛：stages 里只留合法环节，主环节 stage 跟着 stages[0] 走
+      var list = (Array.isArray(r.stages) ? r.stages : []).filter(function (s) { return stageIds[s]; });
+      if (!list.length && r.stage && stageIds[r.stage]) list = [r.stage];
+      if (!list.length) {
         var fromSeed = (r.url && seedStageByUrl[canonicalizeUrl(r.url)]) || seedStageById[r.id];
         var inferred = (fromSeed && stageIds[fromSeed]) ? fromSeed : inferStage(r);
-        if (inferred) { r.stage = inferred; changed++; }
+        if (inferred) list = [inferred];
       }
+      if (JSON.stringify(list) !== JSON.stringify(r.stages)) { r.stages = list; changed++; }
+      var primary = list[0] || null;
+      if (r.stage !== primary) { r.stage = primary; changed++; }
     });
     state.stages = prevStages;
     if (!Array.isArray(library.edges)) {
@@ -856,7 +882,12 @@
     var st = stageById(id);
     if (!st) return { error: "找不到该环节" };
     var moved = 0;
-    state.resources.forEach(function (r) { if (r.stage === id) { r.stage = null; moved++; } });
+    state.resources.forEach(function (r) {
+      var before = (r.stages || []).length;
+      if (Array.isArray(r.stages)) r.stages = r.stages.filter(function (x) { return x !== id; });
+      r.stage = (r.stages && r.stages[0]) || null;
+      if (before !== (r.stages || []).length) moved++;
+    });
     state.stages = state.stages.filter(function (x) { return x.id !== id; });
     sortedStages().forEach(function (x, i) { x.order = i; });
     return { name: st.name, moved: moved };
@@ -891,6 +922,20 @@
     return html + sortedStages().map(function (st) {
       return '<option value="' + esc(st.id) + '"' + (st.id === selected ? " selected" : "") + ">" + esc(st.name) + "</option>";
     }).join("");
+  }
+  // v0.8.7：多环节用胶囊多选，比 <select multiple> 直观
+  function stageChipsHtml(selectedIds, idAttr) {
+    var sel = selectedIds || [];
+    return '<div class="stage-chips" id="' + esc(idAttr) + '">' +
+      sortedStages().map(function (st) {
+        var on = sel.indexOf(st.id) >= 0;
+        return '<button type="button" class="chip' + (on ? " on" : "") + '" data-stage="' + esc(st.id) + '"' +
+          ' aria-pressed="' + (on ? "true" : "false") + '">' +
+          '<span class="sdot" style="background:' + esc(st.color || "#a39b8c") + '"></span>' + esc(st.name) + "</button>";
+      }).join("") +
+      '<button type="button" class="chip chip-none' + (sel.length ? "" : " on") + '" data-stage=""' +
+      ' aria-pressed="' + (sel.length ? "false" : "true") + '">未归类</button>' +
+      "</div>";
   }
 
   /* --- collection ops --- */
@@ -969,11 +1014,12 @@
     document.querySelector(".view-toggle").hidden = ui.mode === "topo";
     $("stats-strip").hidden = ui.mode === "topo";
     $("tag-row").hidden = ui.mode === "topo";
-    var stageSel = $("add-stage");
-    if (stageSel) {
-      var prevStage = stageSel.value;
-      stageSel.innerHTML = stageOptions(prevStage || null, true);
-      if (prevStage) stageSel.value = prevStage;
+    var stageBox = $("add-stages");
+    if (stageBox) {
+      // 多环节胶囊：保留用户已经点选的，重建按钮（环节可能刚被改名/新增）
+      var picked = Array.from(stageBox.querySelectorAll(".chip.on")).map(function (b) { return b.dataset.stage; })
+        .filter(Boolean);
+      stageBox.outerHTML = stageChipsHtml(picked, "add-stages");
     }
     if (ui.mode === "topo") { renderTopo(); return; }
     (function () {
@@ -1321,8 +1367,9 @@
         '<div class="field"><div class="k">集合</div><select id="d-collection">' +
           collectionOptions(r.collectionId, true) + "</select></div>" +
       "</div>" +
-      '<div class="field"><div class="k">科研环节（拓扑图泳道）</div><select id="d-stage">' +
-        stageOptions(r.stage, true) + "</select></div>" +
+      '<div class="field"><div class="k">科研环节（拓扑图泳道，可多选；点掉的环节不会再出现在图里）</div>' +
+        stageChipsHtml(stagesOf(r), "d-stages") +
+        '<p class="hint stage-hint">选两个以上环节时，拓扑图会在每个环节各画一份；主环节（最靠左的那个）之外的那几份是虚线镜像。</p>' + "</div>" +
       relationsHtml(r) +
       '<div class="grid2">' +
         '<div class="field"><div class="k">状态</div><select id="d-status">' +
@@ -1384,10 +1431,25 @@
       toast("已移到「" + collectionName(r.collectionId) + "」");
     });
     $("d-status").addEventListener("change", function (e) { r.status = e.target.value; touch(r); scheduleSave(); render(); });
-    $("d-stage").addEventListener("change", function (e) {
-      r.stage = e.target.value || null;
-      touch(r); scheduleSave(); render();
-      toast("已移到环节「" + stageName(r.stage) + "」");
+    // 多环节：点胶囊切换归属（至少留一个；全取消就是未归类）
+    Array.from($("detail-body").querySelectorAll("#d-stages .chip")).forEach(function (b) {
+      b.addEventListener("click", function () {
+        var sid = b.dataset.stage || "";
+        var ids = stagesOf(r).slice();
+        var i = sid ? ids.indexOf(sid) : -1;
+        if (sid) {
+          if (i >= 0) ids.splice(i, 1); else ids.push(sid);
+        } else {
+          ids = [];
+        }
+        setResourceStages(r, ids);
+        scheduleSave(); render();
+        var next = stagesOf(r);
+        openDetail(r.id);
+        toast(next.length
+          ? "环节：" + next.map(stageName).join(" + ") + (next.length > 1 ? "（主环节 " + stageName(next[0]) + "）" : "")
+          : "已设为未归类");
+      });
     });
     Array.from($("detail-body").querySelectorAll(".rel-del")).forEach(function (b) {
       b.addEventListener("click", function () {
@@ -1475,9 +1537,29 @@
   }
 
   /* --- add (multi-line paste + preview) --- */
+  // v0.8.7：AI 解析完先看清楚再导入 —— 每行把模型给出的标题/用途/标签/环节/集合都摊开
+  function aiPreviewHtml(ai) {
+    if (!ai) return "";
+    var rows = [];
+    if (ai.title) rows.push(["标题", ai.title]);
+    if (ai.type) rows.push(["类型", ai.type]);
+    if (ai.summary) rows.push(["用途", ai.summary]);
+    if (ai.scenario) rows.push(["场景", ai.scenario]);
+    if (ai.tags && ai.tags.length) rows.push(["标签", ai.tags.join(" / ")]);
+    var stg = (ai.stages && ai.stages.length) ? ai.stages : (ai.stage ? [ai.stage] : []);
+    if (stg.length) rows.push(["环节", stg.join(" + ")]);
+    if (ai.collection) rows.push(["集合", ai.collection]);
+    if (typeof ai.stars === "number") rows.push(["star", String(ai.stars)]);
+    if (ai.skillName) rows.push(["SKILL", ai.skillName]);
+    if (!rows.length) return "";
+    return '<span class="ai-fields">' + rows.map(function (kv) {
+      return '<span class="ai-kv"><b>' + esc(kv[0]) + "</b><span>" + esc(kv[1]) + "</span></span>";
+    }).join("") + "</span>";
+  }
   function renderAddPreview(entries) {
     if (!entries.length) { $("add-preview").innerHTML = ""; return; }
     $("add-preview").innerHTML = '<div class="preview">' + entries.map(function (e, i) {
+      var aiHtml = aiPreviewHtml(e.ai);
       return '<label class="preview-row"><input type="checkbox" data-i="' + i + '"' +
         (e.duplicate ? " disabled" : " checked") + ">" +
         "<span><strong>" + esc(e.title) + "</strong> " +
@@ -1485,10 +1567,30 @@
         '<span class="card-meta">' + esc(e.type) +
         (e.source && e.source !== e.type ? " · " + esc(e.source) : "") + (e.url ? " · " + esc(e.url) : "") +
         (e.shareCode ? " · 口令 " + esc(e.shareCode) : "") + "</span>" +
-        (e.ai && aiLine(e.ai) ? '<span class="ai-line">AI：' + esc(aiLine(e.ai)) + "</span>" : "") +
+        (aiHtml || (e.ai && aiLine(e.ai) ? '<span class="ai-line">AI：' + esc(aiLine(e.ai)) + "</span>" : "")) +
         (e.share && !e.url ? ' <span class="dup">无链接，靠口令打开</span>' : "") +
         (e.duplicate ? ' <span class="dup">已在库中</span>' : "") + "</span></label>";
-    }).join("") + "</div>";
+    }).join("") + (entries.some(function (e) { return e.ai; })
+      ? '<p class="hint preview-hint">以上是 AI 解析结果，导入前可以改上面的类型 / 标题 / 环节；确认没问题再点「确认导入」。</p>' : "") + "</div>";
+  }
+  // 添加面板里已选的环节（多选胶囊）
+  function selectedAddStages() {
+    var box = $("add-stages");
+    if (!box) return [];
+    return Array.from(box.querySelectorAll(".chip.on")).map(function (b) { return b.dataset.stage; })
+      .filter(function (x) { return x && stageById(x); });
+  }
+  // 粘贴内容里的第一个链接（提示词模式也用它当「元信息链接」）
+  function firstUrlIn(text) {
+    var hit = parsePaste(String(text || "")).filter(function (e) { return !!e.url; })[0];
+    return hit ? hit.url : "";
+  }
+  function aiStageIds(ai) {
+    var names = (ai && ai.stages && ai.stages.length) ? ai.stages : (ai && ai.stage ? [ai.stage] : []);
+    return names.map(function (n) {
+      var st = state.stages.filter(function (s) { return s.name === n || s.id === n; })[0];
+      return st ? st.id : null;
+    }).filter(Boolean);
   }
   function submitAdd() {
     var typeSel = $("add-type") ? $("add-type").value : "";
@@ -1498,7 +1600,10 @@
       var body = $("add-prompt").value.trim();
       if (!body) { $("add-notice").textContent = "先填写提示词正文。"; return; }
       var firstLine = body.split(/\r?\n/)[0].trim().slice(0, 80) || "未命名提示词";
-      entries = [{ raw: body, url: "", title: firstLine, type: "提示词", source: "", prompt: body, tags: [] }];
+      // v0.8.7：上面那一栏如果贴了链接，它就是这条提示词的「元信息链接」
+      // （图标 / star / AI 抓取都靠它），不再留空
+      var promptUrl = firstUrlIn($("add-text").value);
+      entries = [{ raw: body, url: promptUrl, title: firstLine, type: "提示词", source: "", prompt: body, tags: [] }];
     } else {
       entries = addDraft.key === addKey() && addDraft.entries
         ? addDraft.entries.slice()
@@ -1529,8 +1634,11 @@
       var id = state.resources.reduce(function (mx, r) { return Math.max(mx, r.id || 0); }, 0) + 1;
       var ai = e.ai || {};
       var finalType = typeSel && typeSel !== "提示词" ? typeSel : (ai.type || e.type);
-      var aiStage = ai.stage ? state.stages.filter(function (s) { return s.name === ai.stage; })[0] : null;
       var aiCol = ai.collection ? state.collections.filter(function (c) { return c.name === ai.collection; })[0] : null;
+      var picked = selectedAddStages();
+      var fromAi = aiStageIds(ai);
+      var stageIds = picked.length ? picked : (fromAi.length ? fromAi
+        : [inferStage({ tags: finalTags, title: e.title, summary: finalSummary })].filter(Boolean));
       var finalTags = tags.length ? tags : (ai.tags && ai.tags.length ? ai.tags : (e.tags || []));
       var finalSummary = (single ? $("add-summary").value.trim() : "") || ai.summary || "";
       var finalScenario = (single ? $("add-scenario").value.trim() : "") || ai.scenario || "";
@@ -1547,8 +1655,8 @@
         prompt: e.prompt || "", stars: typeof ai.stars === "number" ? ai.stars : null, starsAt: null,
         skillName: ai.skillName || "", metaAt: ai.summary ? nowIso() : null,
         icon: e.url ? (seedIcons[e.url] || "") : "",
-        stage: $("add-stage").value || (aiStage ? aiStage.id
-          : inferStage({ tags: finalTags, title: e.title, summary: finalSummary })),
+        stage: stageIds[0] || null,
+        stages: stageIds,
         nodeOrder: null,
         pendingEnrich: !!e.url && !ai.summary,
         pinned: false, useCount: 0, lastUsedAt: null,
@@ -1763,7 +1871,8 @@
     if (typeSel === "提示词") {
       var body = $("add-prompt").value.trim();
       if (!body) { $("add-notice").textContent = "先填写提示词正文。"; return; }
-      entries = [{ raw: body, url: "", title: body.split(/\r?\n/)[0].trim().slice(0, 80) || "未命名提示词",
+      entries = [{ raw: body, url: firstUrlIn($("add-text").value),
+        title: body.split(/\r?\n/)[0].trim().slice(0, 80) || "未命名提示词",
         type: "提示词", source: "", prompt: body, tags: [] }];
     } else {
       entries = parsePaste($("add-text").value);
@@ -1905,9 +2014,12 @@
       if (patch[k] && patch[k] !== r[k]) { r[k] = patch[k]; changed.push(k === "summary" ? "用途" : k === "scenario" ? "场景" : "类型"); }
     });
     if (patch.tags && patch.tags.length) { r.tags = patch.tags; changed.push("标签"); }
-    if (patch.stage) {
+    if (patch.stages && patch.stages.length) {
+      var ids = aiStageIds({ stages: patch.stages });
+      if (ids.length && ids.join("|") !== stagesOf(r).join("|")) { setResourceStages(r, ids); changed.push("环节"); }
+    } else if (patch.stage) {
       var st = state.stages.filter(function (s) { return s.name === patch.stage; })[0];
-      if (st && st.id !== r.stage) { r.stage = st.id; changed.push("环节"); }
+      if (st && st.id !== r.stage) { r.stage = st.id; r.stages = [st.id]; changed.push("环节"); }
     }
     if (typeof patch.stars === "number") { r.stars = patch.stars; r.starsAt = nowIso(); r.starsSource = patch.starsSource || "github"; changed.push("star"); }
     if (patch.skillName) { r.skillName = patch.skillName; changed.push("SKILL"); }
@@ -1949,8 +2061,13 @@
     var moved = 0;
     Object.keys(plan.assign).forEach(function (id) {
       var r = state.resources.filter(function (x) { return x.id === Number(id); })[0];
-      var st = state.stages.filter(function (s) { return s.name === plan.assign[id]; })[0];
-      if (r && st && r.stage !== st.id) moved++;
+      if (!r) return;
+      var names = Array.isArray(plan.assign[id]) ? plan.assign[id] : [plan.assign[id]];
+      var ids = names.map(function (n) {
+        var st = state.stages.filter(function (s) { return s.name === n || s.id === n; })[0];
+        return st ? st.id : null;
+      }).filter(Boolean);
+      if (ids.length && ids.join("|") !== stagesOf(r).join("|")) moved++;
     });
     var box = document.createElement("div");
     box.className = "ai-plan";
@@ -1985,8 +2102,13 @@
       var moved = 0;
       Object.keys(plan.assign).forEach(function (id) {
         var r = state.resources.filter(function (x) { return x.id === Number(id); })[0];
-        var st = state.stages.filter(function (s) { return s.name === plan.assign[id]; })[0];
-        if (r && st && r.stage !== st.id) { r.stage = st.id; moved++; }
+        // v0.8.7：模型可以把一条资源分到多个环节（返回数组），单个字符串也照样吃
+        var names = Array.isArray(plan.assign[id]) ? plan.assign[id] : [plan.assign[id]];
+        var ids = names.map(function (n) {
+          var st = state.stages.filter(function (s) { return s.name === n || s.id === n; })[0];
+          return st ? st.id : null;
+        }).filter(Boolean);
+        if (r && ids.length && ids.join("|") !== stagesOf(r).join("|")) { setResourceStages(r, ids); moved++; }
       });
       Object.keys(plan.order).forEach(function (name) {
         var st = state.stages.filter(function (s) { return s.name === name; })[0];
@@ -2266,7 +2388,8 @@
       sorted(g[1]).forEach(function (r) {
         var title = r.url ? "[" + r.title + "](" + r.url + ")" : r.title;
         var stars = r.stars != null ? " · ⭐" + r.stars : "";
-        lines.push("- " + (r.pinned ? "📌 " : "") + title + "（" + r.type + " · " + stageName(r.stage) + " · " + r.status +
+        lines.push("- " + (r.pinned ? "📌 " : "") + title + "（" + r.type + " · " +
+          (stagesOf(r).map(stageName).join(" + ") || "未归类") + " · " + r.status +
           " · " + "★".repeat(r.rating || 0) + stars + "）" + (r.summary ? " — " + r.summary : ""));
         if (r.prompt) lines.push("  - 提示词：`" + r.prompt.replace(/\n/g, " ⏎ ") + "`");
       });
@@ -2321,6 +2444,10 @@
       copy.url = url;
       copy.collectionId = colMap[r.collectionId] !== undefined ? colMap[r.collectionId] : null;
       copy.stage = stageMap[r.stage] !== undefined ? stageMap[r.stage] : null;
+      copy.stages = (Array.isArray(r.stages) && r.stages.length ? r.stages : (r.stage ? [r.stage] : []))
+        .map(function (s) { return stageMap[s]; }).filter(function (s) { return s !== undefined; });
+      if (!copy.stages.length && copy.stage) copy.stages = [copy.stage];
+      copy.stage = copy.stages[0] || null;
       copy.pinned = !!copy.pinned; copy.useCount = copy.useCount || 0;
       state.resources.push(copy);
       idMap[r.id] = copy.id;
@@ -2489,10 +2616,17 @@
   function layoutTopo() {
     var visible = topoVisible();
     var lanes = sortedStages().map(function (st) {
-      return { id: st.id, name: st.name, color: st.color || "#7a7468",
-        nodes: visible.filter(function (r) { return r.stage === st.id; }) };
+      return { id: st.id, name: st.name, color: st.color || "#7a7468", nodes: [] };
     });
-    var uncat = visible.filter(function (r) { return !r.stage || !stageById(r.stage); });
+    var laneById = {};
+    lanes.forEach(function (l) { laneById[l.id] = l; });
+    var uncat = [];
+    // v0.8.7：资源按 stages 逐个环节登记，一个资源可以出现在多条泳道里
+    visible.forEach(function (r) {
+      var list = stagesOf(r);
+      if (!list.length) { uncat.push(r); return; }
+      list.forEach(function (sid) { if (laneById[sid]) laneById[sid].nodes.push(r); });
+    });
     if (uncat.length || !lanes.length) {
       lanes.push({ id: null, name: "未归类", color: "#a39b8c", nodes: uncat });
     }
@@ -2504,22 +2638,50 @@
       });
     });
     topo.lanes = lanes;
-    topo.pos = {};
+    topo.pos = {};        // 资源 id -> 主实例坐标（拖拽/连线用）
+    topo.at = {};         // 「id@环节」-> 该实例坐标
+    topo.inst = [];       // 每个 (资源 × 环节) 一个实例
+    topo.primary = {};    // 资源 id -> 主实例 key
     var maxNodes = 1;
     lanes.forEach(function (lane, li) {
       maxNodes = Math.max(maxNodes, lane.nodes.length);
       lane.x = PAD + li * LANE_W;
+      var laneKey = lane.id == null ? "_none" : lane.id;
       lane.nodes.forEach(function (r, ni) {
-        topo.pos[r.id] = {
+        var pos = {
           x: lane.x + (LANE_W - NODE_W) / 2,
           y: LANE_HEAD + PAD + ni * (NODE_H + NODE_GAP),
           lane: li, index: ni
         };
+        var isPrimary = (stagesOf(r)[0] || null) === lane.id;
+        var inst = { id: r.id, key: r.id + "@" + laneKey, pos: pos, primary: isPrimary };
+        topo.inst.push(inst);
+        topo.at[inst.key] = pos;
+        if (isPrimary || !topo.pos[r.id]) topo.pos[r.id] = pos;
+        if (isPrimary) topo.primary[r.id] = inst.key;
       });
     });
     topo.width = PAD * 2 + lanes.length * LANE_W;
     topo.height = LANE_HEAD + PAD * 2 + maxNodes * (NODE_H + NODE_GAP);
     return lanes;
+  }
+  // 连线两端取哪一份实例：起点用主实例，终点挑离起点最近的那份，
+  // 这样跨环节资源的连线不会横穿整张图去连它的主泳道。
+  function edgeAnchors(fromId, toId) {
+    var a = topo.pos[fromId];
+    if (!a) return null;
+    var b = topo.pos[toId];
+    if (!b) return null;
+    var alts = topo.inst.filter(function (x) { return x.id === toId; });
+    if (alts.length > 1) {
+      var best = null, bestD = Infinity;
+      alts.forEach(function (x) {
+        var d = Math.abs(x.pos.x - a.x) + Math.abs(x.pos.y - a.y);
+        if (d < bestD) { bestD = d; best = x; }
+      });
+      if (best) b = best.pos;
+    }
+    return { a: a, b: b };
   }
   function edgePath(a, b) {
     var x1 = a.x + NODE_W, y1 = a.y + NODE_H / 2;
@@ -2549,7 +2711,9 @@
     });
     svg.push("</defs>");
     edges.forEach(function (e) {
-      var d = edgePath(topo.pos[e.from], topo.pos[e.to]);
+      var pair = edgeAnchors(e.from, e.to);
+      if (!pair) return;
+      var d = edgePath(pair.a, pair.b);
       var marker = e.kind === "replace"
         ? ' marker-start="url(#arr-replace)" marker-end="url(#arr-replace)"'
         : ' marker-end="url(#arr-' + e.kind + ')"';
@@ -2571,23 +2735,26 @@
     }).join("");
     var nodeHtml = "";
     var stagger = 0;
-    lanes.forEach(function (lane) {
-      lane.nodes.forEach(function (r) {
-        var p = topo.pos[r.id];
-        var dim = match && !match[r.id] ? " search-dim" : "";
-        var hl = match && match[r.id] ? " search-hl" : "";
-        var sel = topo.addMode && topo.addFrom === r.id ? " add-source" : "";
-        nodeHtml += '<div class="node' + dim + hl + sel + '" data-id="' + r.id +
-          '" style="left:' + p.x + "px;top:" + p.y + "px;width:" + NODE_W + "px;height:" + NODE_H +
-          "px;--tc:" + typeColor(r.type) + ";animation-delay:" + Math.min(stagger++ * 28, 420) + 'ms" tabindex="0" role="button" aria-label="' + esc(r.title) + '">' +
-          iconHtml(r, "icon-node") +
-          '<span class="node-text"><span class="node-title">' + (r.pinned ? "📌 " : "") + esc(r.title) + "</span>" +
-          '<span class="node-meta">' + (r.status ? '<span class="status-dot s-' + esc(r.status) + '"></span>' : "") +
-          '<span class="tname">' + esc(r.type) + "</span>" + (r.status ? " · " + esc(r.status) : "") + "</span></span>" +
-          // 拖这个手柄到另一个节点，松手就连上（不用先点「添加关系」再点两下）
-          '<span class="node-link" data-link="' + r.id + '" title="拖到另一个节点，松手就连上关系" aria-hidden="true"></span>' +
-          "</div>";
-      });
+    var byId = {};
+    state.resources.forEach(function (r) { byId[r.id] = r; });
+    topo.inst.forEach(function (inst) {
+      var r = byId[inst.id];
+      if (!r) return;
+      var p = inst.pos;
+      var dim = match && !match[r.id] ? " search-dim" : "";
+      var hl = match && match[r.id] ? " search-hl" : "";
+      var sel = topo.addMode && topo.addFrom === r.id ? " add-source" : "";
+      nodeHtml += '<div class="node' + (inst.primary ? "" : " node-mirror") + dim + hl + sel + '" data-id="' + r.id +
+        '" data-inst="' + esc(inst.key) +
+        '" style="left:' + p.x + "px;top:" + p.y + "px;width:" + NODE_W + "px;height:" + NODE_H +
+        "px;--tc:" + typeColor(r.type) + ";animation-delay:" + Math.min(stagger++ * 28, 420) + 'ms" tabindex="0" role="button" aria-label="' + esc(r.title) + '">' +
+        iconHtml(r, "icon-node") +
+        '<span class="node-text"><span class="node-title">' + (r.pinned ? "📌 " : "") + esc(r.title) + "</span>" +
+        '<span class="node-meta">' + (r.status ? '<span class="status-dot s-' + esc(r.status) + '"></span>' : "") +
+        '<span class="tname">' + esc(r.type) + "</span>" + (r.status ? " · " + esc(r.status) : "") + "</span></span>" +
+        // 拖这个手柄到另一个节点，松手就连上（不用先点「添加关系」再点两下）；镜像节点不给手柄
+        (inst.primary ? '<span class="node-link" data-link="' + r.id + '" title="拖到另一个节点，松手就连上关系" aria-hidden="true"></span>' : "") +
+        "</div>";
     });
     canvas.style.width = topo.width + "px";
     canvas.style.height = topo.height + "px";
@@ -2702,9 +2869,9 @@
     out.push("</defs>");
     // 连线必须在 <defs> 外面，否则不会被渲染（只留给 marker 引用）
     (state.edges || []).forEach(function (e) {
-      var a = topo.pos[e.from], b = topo.pos[e.to];
-      if (!a || !b || !topo.kinds[e.kind] || !EC[e.kind]) return;
-      var d = edgePath(a, b);
+      var pair = edgeAnchors(e.from, e.to);
+      if (!pair || !topo.kinds[e.kind] || !EC[e.kind]) return;
+      var d = edgePath(pair.a, pair.b);
       var mk = e.kind === "replace"
         ? ' marker-start="url(#sh-replace)" marker-end="url(#sh-replace)"'
         : ' marker-end="url(#sh-' + e.kind + ')"';
@@ -2715,17 +2882,19 @@
     // 节点
     var byId = {};
     (state.resources || []).forEach(function (r) { byId[r.id] = r; });
-    Object.keys(topo.pos).forEach(function (k) {
-      var r = byId[k], p = topo.pos[k];
+    Object.keys(topo.at || {}).forEach(function (k) {
+      var instId = Number(String(k).split("@")[0]);
+      var r = byId[instId], p = topo.at[k];
       if (!r || !p) return;
+      var clipId = "shc" + String(k).replace(/[^A-Za-z0-9_-]/g, "_");
       var iconSrc = (r.icon && /^data:image\//.test(r.icon)) ? r.icon : builtinIcon(r.url, r.type, r.title);
       var ix = p.x + 14, iy = p.y + (NODE_H - 38) / 2;
       out.push('<rect x="' + p.x + '" y="' + p.y + '" width="' + NODE_W + '" height="' + NODE_H +
         '" rx="14" fill="' + surface + '" stroke="' + line + '"/>');
       if (iconSrc) {
-        out.push('<clipPath id="shc' + r.id + '"><rect x="' + ix + '" y="' + iy + '" width="38" height="38" rx="10"/></clipPath>');
-        out.push('<image x="' + ix + '" y="' + iy + '" width="38" height="38" preserveAspectRatio="xMidYMid slice" clip-path="url(#shc' +
-          r.id + ')" href="' + escSvg(iconSrc) + '"/>');
+        out.push('<clipPath id="' + clipId + '"><rect x="' + ix + '" y="' + iy + '" width="38" height="38" rx="10"/></clipPath>');
+        out.push('<image x="' + ix + '" y="' + iy + '" width="38" height="38" preserveAspectRatio="xMidYMid slice" clip-path="url(#' +
+          clipId + ')" href="' + escSvg(iconSrc) + '"/>');
       }
       var tx = ix + 49;
       var maxTitleW = NODE_W - 14 - 38 - 11 - 12;
@@ -2852,8 +3021,8 @@
   function redrawEdges() {
     var canvas = $("topo-canvas");
     Array.from(canvas.querySelectorAll(".edge")).forEach(function (p) {
-      var a = topo.pos[Number(p.dataset.from)], b = topo.pos[Number(p.dataset.to)];
-      if (a && b) p.setAttribute("d", edgePath(a, b));
+      var pair = edgeAnchors(Number(p.dataset.from), Number(p.dataset.to));
+      if (pair) p.setAttribute("d", edgePath(pair.a, pair.b));
     });
     Array.from(canvas.querySelectorAll(".edge-hit")).forEach(function (p) {
       var vis = canvas.querySelector('.edge[data-edge="' + p.dataset.edge + '"]');
@@ -2935,6 +3104,8 @@
       node.addEventListener("pointerdown", function (e) {
         if (e.button !== 0) return;
         e.stopPropagation();
+        // 跨环节的镜像节点不参与拖动（位置由主实例决定），点一下就开详情
+        if (node.classList.contains("node-mirror")) { pickNode(id); return; }
         var startX = e.clientX, startY = e.clientY;
         var orig = { x: topo.pos[id].x, y: topo.pos[id].y };
         var dragging = false;
@@ -3000,11 +3171,15 @@
     }
     others.splice(insertAt, 0, r);
     others.forEach(function (x, i) { x.nodeOrder = i; });
-    var changedStage = (r.stage || null) !== lane.id;
-    r.stage = lane.id;
+    var prevPrimary = (stagesOf(r)[0] || null);
+    var changedStage = prevPrimary !== lane.id;
+    // 拖到哪条泳道，那条就成为「主环节」，原来挂着的其他环节保留（跨环节不丢）
+    var rest = stagesOf(r).filter(function (s) { return s !== lane.id; });
+    r.stages = lane.id ? [lane.id].concat(rest) : rest;
+    r.stage = r.stages[0] || null;
     touch(r);
     scheduleSave(); render();
-    if (changedStage) toast("已移到环节「" + lane.name + "」");
+    if (changedStage) toast("已设为主环节「" + lane.name + "」" + (r.stages.length > 1 ? "（仍跨 " + r.stages.length + " 个环节）" : ""));
   }
   function pickNode(id) {
     if (!topo.addMode) { openDetail(id); return; }
@@ -3103,7 +3278,7 @@
     }
     // v0.7.6：只留「改名 + 条数 + 左右调序 + 删除」，颜色自动分配
     $("stage-list").innerHTML = list.map(function (st, i) {
-      var n = state.resources.filter(function (r) { return r.stage === st.id; }).length;
+      var n = state.resources.filter(function (r) { return stagesOf(r).indexOf(st.id) >= 0; }).length;
       return '<div class="manage-row stage-row" data-id="' + esc(st.id) + '">' +
         '<span class="dot" style="background:' + esc(st.color || "#7a7468") + '"></span>' +
         '<input class="s-name" type="text" value="' + esc(st.name) + '" aria-label="环节名">' +
@@ -3134,7 +3309,7 @@
       });
       row.querySelector(".s-del").addEventListener("click", function () {
         var st = stageById(id);
-        var n = state.resources.filter(function (r) { return r.stage === id; }).length;
+        var n = state.resources.filter(function (r) { return stagesOf(r).indexOf(id) >= 0; }).length;
         if (!confirm("删除环节「" + st.name + "」？" +
           (n ? "其中 " + n + " 条资源会变为「未归类」，不会删除资源。" : ""))) return;
         var res = deleteStage(id);
@@ -3268,6 +3443,26 @@
       openPanel("add-panel");
     });
     $("add-cancel").addEventListener("click", closePanels);
+    // 添加面板的环节胶囊是多选：重建 DOM 后靠事件委托接住点击
+    $("add-panel").addEventListener("click", function (e) {
+      var chip = e.target && e.target.closest ? e.target.closest("#add-stages .chip") : null;
+      if (!chip) return;
+      e.preventDefault();
+      var sid = chip.dataset.stage || "";
+      var chips = Array.from($("add-stages").querySelectorAll(".chip"));
+      var noneChip = $("add-stages").querySelector(".chip-none");
+      if (!sid) {
+        chips.forEach(function (b) { b.classList.toggle("on", b === noneChip); b.setAttribute("aria-pressed", b === noneChip ? "true" : "false"); });
+        return;
+      }
+      chip.classList.toggle("on");
+      chip.setAttribute("aria-pressed", chip.classList.contains("on") ? "true" : "false");
+      if (noneChip) {
+        var any = $("add-stages").querySelector(".chip.on:not(.chip-none)");
+        noneChip.classList.toggle("on", !any);
+        noneChip.setAttribute("aria-pressed", any ? "false" : "true");
+      }
+    });
     $("add-preview-btn").addEventListener("click", function () {
       var entries = parsePaste($("add-text").value);
       renderAddPreview(entries);

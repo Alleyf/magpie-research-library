@@ -399,9 +399,13 @@ export function sanitizePlan(plan, library) {
   for (const [k, v] of Object.entries(rawAssign)) {
     const id = Number(k);
     if (!byId.has(id)) continue;
-    const name = String(v || "").trim();
-    if (!name) continue;
-    assign[id] = name;
+    // v0.8.7：value 可以是环节名，也可以是环节名数组（资源跨多个环节）
+    const names = (Array.isArray(v) ? v : [v])
+      .map((x) => String(x || "").trim())
+      .filter((x) => x && (byName.has(x) || x.length <= 20));
+    const uniq = [...new Set(names)].slice(0, 3);
+    if (!uniq.length) continue;
+    assign[id] = uniq.length === 1 ? uniq[0] : uniq;
   }
 
   const order = {};

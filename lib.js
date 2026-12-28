@@ -187,10 +187,17 @@ export function normalize(lib) {
     id: c.id, name: String(c.name || ""), description: c.description || "",
     color: c.color || "", icon: c.icon || "",
   }));
-  const resources = (Array.isArray(lib?.resources) ? lib.resources : []).map((r) => ({
+  const resources = (Array.isArray(lib?.resources) ? lib.resources : []).map((r) => {
+    // v0.8.7：一个资源可以同时属于多个科研环节（拓扑图里跨泳道出现）。
+    // r.stages 是真相源，r.stage 保留为「主环节」= stages[0]，老代码与 agent 工具继续可用。
+    const stageList = Array.isArray(r.stages) && r.stages.length
+      ? r.stages.filter((x) => typeof x === "string" && x)
+      : (r.stage ? [r.stage] : []);
+    return {
     ...r,
     collectionId: r.collectionId ?? null,
-    stage: r.stage ?? null,
+    stage: stageList[0] ?? (r.stage ?? null),
+    stages: stageList,
     nodeOrder: typeof r.nodeOrder === "number" ? r.nodeOrder : null,
     tags: Array.isArray(r.tags) ? r.tags : [],
     pinned: !!r.pinned,
@@ -208,7 +215,8 @@ export function normalize(lib) {
     repoMeta: r.repoMeta || null, // v0.6.0 GitHub 仓库元信息（description/topics/language）
     repoTopics: Array.isArray(r.repoTopics) ? r.repoTopics : [], // 仓库自带 topics（作者原词，与用户标签分开）
     pendingEnrich: !!r.pendingEnrich, // v0.6.0 页面沙箱无网络，等待 agent 侧补全
-  }));
+    };
+  });
   const stages = Array.isArray(lib?.stages)
     ? lib.stages.map((s, i) => ({
         id: s.id, name: String(s.name || ""), order: typeof s.order === "number" ? s.order : i,
@@ -250,12 +258,17 @@ export function migrateLibrary(lib, seed = null) {
     seedStageById.set(r.id, r.stage);
   }
   for (const r of lib.resources) {
-    if (r.stage && !stageIds.has(r.stage)) { r.stage = null; changed++; }
-    if (!r.stage) {
+    // 多环节：先按 stages 收敛到合法环节，再回写主环节 stage
+    const list = (Array.isArray(r.stages) ? r.stages : []).filter((x) => stageIds.has(x));
+    if (!list.length && r.stage && stageIds.has(r.stage)) list.push(r.stage);
+    if (!list.length) {
       const fromSeed = (r.url && seedStageByUrl.get(canonicalizeUrl(r.url))) || seedStageById.get(r.id);
       const inferred = (fromSeed && stageIds.has(fromSeed)) ? fromSeed : inferStage(lib, r);
-      if (inferred) { r.stage = inferred; changed++; }
+      if (inferred) list.push(inferred);
     }
+    if (JSON.stringify(list) !== JSON.stringify(r.stages)) { r.stages = list; changed++; }
+    const primary = list[0] ?? null;
+    if (r.stage !== primary) { r.stage = primary; changed++; }
   }
   if (!Array.isArray(lib.edges)) {
     lib.edges = seedEdgesFor(lib, s);
@@ -596,11 +609,16 @@ export function filterResources(lib, { query = "", collection = "", collectionId
     if (wantStatus && r.status !== wantStatus) return false;
     if (wantTag && !(r.tags || []).includes(wantTag)) return false;
     if (wantPinned !== null && !!r.pinned !== wantPinned) return false;
-    if (wantStage && stageName(lib, r.stage) !== wantStage) return false;
+    if (wantStage) {
+      // 跨环节资源：只要任一环节匹配就算命中
+      const ids = r.stages?.length ? r.stages : [r.stage];
+      if (!ids.some((id) => stageName(lib, id) === wantStage)) return false;
+    }
     if (!pq.terms.length) return true;
     const hay = [r.title, r.summary, r.scenario, r.source, r.url, r.type, r.status, r.shareCode || "", r.notes || "",
       r.prompt || "", r.skillName || "",
-      collectionName(lib, r.collectionId), stageName(lib, r.stage), ...(r.tags || []),
+      collectionName(lib, r.collectionId),
+      ...(r.stages?.length ? r.stages : [r.stage]).map((id) => stageName(lib, id)), ...(r.tags || []),
       ...(r.repoTopics || [])].join(" ").toLowerCase();
     return pq.terms.every((t) => hay.includes(t));
   });
@@ -737,6 +755,8 @@ export function addResource(lib, input) {
     skillName: input.skillName || "", metaAt: null,
     icon: input.icon || "", pinned: !!input.pinned,
     stage: stage ?? inferStage(lib, { tags: input.tags?.length ? input.tags : derived.tags || [], title: input.title || derived.title, summary: input.summary || "" }),
+    stages: [].concat(input.stages?.length ? input.stages.map((one) => resolveStage(lib, one).stage).filter(Boolean)
+      : (stage ?? inferStage(lib, { tags: input.tags?.length ? input.tags : derived.tags || [], title: input.title || derived.title, summary: input.summary || "" })) || []),
     nodeOrder: null,
     useCount: 0, lastUsedAt: null, createdAt: now, updatedAt: now,
   };
@@ -767,7 +787,20 @@ export function updateResource(lib, input) {
     ({ collectionId: r.collectionId, createdCollection } = resolveCollection(lib, input.collection));
   }
   if (input.stage !== undefined) {
-    ({ stage: r.stage, createdStage } = resolveStage(lib, input.stage));
+    const one = resolveStage(lib, input.stage);
+    createdStage = one.createdStage;
+    r.stage = one.stage;
+    r.stages = one.stage ? [one.stage] : [];
+  }
+  if (input.stages !== undefined) {
+    const ids = [];
+    for (const name of input.stages || []) {
+      const one = resolveStage(lib, name);
+      if (one.createdStage && !createdStage) createdStage = one.createdStage;
+      if (one.stage && !ids.includes(one.stage)) ids.push(one.stage);
+    }
+    r.stages = ids;
+    r.stage = ids[0] ?? null;
   }
   r.updatedAt = new Date().toISOString();
   return { updated: true, createdCollection, createdStage, resource: publicView(lib, r) };
@@ -888,6 +921,7 @@ export function importMerge(lib, incoming) {
       ...r, id: lib.resources.reduce((mx, x) => Math.max(mx, x.id || 0), 0) + 1,
       url, collectionId: colMap.get(r.collectionId) ?? null,
       stage: stageMap.get(r.stage) ?? null,
+      stages: (Array.isArray(r.stages) ? r.stages : []).map((s) => stageMap.get(s)).filter(Boolean),
     }] }).resources[0];
     lib.resources.push(made);
     idMap.set(r.id, made.id);
@@ -1028,7 +1062,12 @@ export function deleteStage(lib, { name } = {}) {
   const st = (lib.stages || []).find((x) => x.name === name || x.id === name);
   if (!st) return { deleted: false, error: "找不到该环节" };
   let moved = 0;
-  for (const r of lib.resources) if (r.stage === st.id) { r.stage = null; moved++; }
+  for (const r of lib.resources) {
+    const before = (r.stages || []).length;
+    if (Array.isArray(r.stages)) r.stages = r.stages.filter((s) => s !== st.id);
+    r.stage = r.stages?.[0] ?? null;
+    if (before !== (r.stages || []).length) moved++;
+  }
   lib.stages = lib.stages.filter((x) => x.id !== st.id);
   lib.stages.forEach((x, i) => { x.order = i; });
   return { deleted: true, stage: st.name, movedTo: "未归类", moved };
@@ -1090,11 +1129,20 @@ export function removeEdge(lib, { id, from, to, kind } = {}) {
   return { deleted: true, edge };
 }
 
+// stage 可以传数组（多环节）或单个名字；主环节 = 第一个
 export function setStage(lib, { resource, stage } = {}) {
   const r = resolveResource(lib, resource);
   if (!r) return { updated: false, error: "找不到该资源" };
-  const { stage: stageId, createdStage } = resolveStage(lib, stage);
-  r.stage = stageId;
+  const list = (Array.isArray(stage) ? stage : [stage]).filter((x) => x != null && String(x).trim());
+  const ids = [];
+  let createdStage = null;
+  for (const one of list) {
+    const hit = resolveStage(lib, one);
+    if (hit.createdStage && !createdStage) createdStage = hit.createdStage;
+    if (hit.stage && !ids.includes(hit.stage)) ids.push(hit.stage);
+  }
+  r.stages = ids;
+  r.stage = ids[0] ?? null;
   r.updatedAt = new Date().toISOString();
   return { updated: true, createdStage, resource: publicView(lib, r) };
 }
@@ -1104,11 +1152,13 @@ export function listGraph(lib) {
   return {
     stages: (lib.stages || []).map((st) => ({
       id: st.id, name: st.name, order: st.order, color: st.color || "",
-      count: lib.resources.filter((r) => r.stage === st.id).length,
+      // 多环节资源会在这几个环节里各计一次
+      count: lib.resources.filter((r) => (r.stages?.length ? r.stages : [r.stage]).includes(st.id)).length,
     })),
-    unclassified: lib.resources.filter((r) => !r.stage).length,
+    unclassified: lib.resources.filter((r) => !(r.stages?.length || r.stage)).length,
     nodes: lib.resources.map((r) => ({
       id: r.id, title: r.title, type: r.type, stage: stageName(lib, r.stage), status: r.status,
+      stages: (r.stages?.length ? r.stages : [r.stage]).filter(Boolean).map((id) => stageName(lib, id)),
     })),
     edges: (lib.edges || []).map((e) => ({
       id: e.id, from: e.from, fromTitle: titleOf(e.from),

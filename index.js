@@ -143,7 +143,7 @@ export const ResearchLibraryTools = async () => ({
           ids = col ? library.resources.filter((r) => r.collectionId === col.id).map((r) => r.id) : [];
         } else if (args.scope === "stage" && args.stage) {
           const st = (library.stages || []).find((s) => s.name === args.stage);
-          ids = st ? library.resources.filter((r) => r.stage === st.id).map((r) => r.id) : [];
+          ids = st ? library.resources.filter((r) => (r.stages?.length ? r.stages : [r.stage]).includes(st.id)).map((r) => r.id) : [];
         } else if (args.scope === "skills") {
           ids = library.resources.filter((r) => r.type === "Skill").map((r) => r.id);
         } else if (args.scope === "prompts") {
@@ -258,6 +258,7 @@ export const ResearchLibraryTools = async () => ({
         tags: tool.schema.array(tool.schema.string()).optional().describe("标签（整体替换）"),
         collection: tool.schema.string().optional().describe("移动到某集合（集合名；「未分类」移出集合；不存在自动新建）"),
         stage: tool.schema.string().optional().describe("移动到某科研环节（环节名；「未归类」移出；不存在自动新建）"),
+        stages: tool.schema.array(tool.schema.string()).optional().describe("一次指定多个科研环节（资源可跨环节；第一项是主环节）"),
       },
       async execute(args) {
         const { library } = loadState();
@@ -269,7 +270,7 @@ export const ResearchLibraryTools = async () => ({
     }),
     graph: tool({
       description:
-        "科研拓扑图：资源之间的关系与科研环节（Research topology graph）。list 查看环节泳道、节点与全部关系；add_edge 建关系——kind: flow 前后衔接（上游产出喂下游，如调研→写作）、replace 并列替换（同类二选一）、combine 配合组合（一起用）、reference 参考启发；remove_edge 删关系；set_stage 把资源放到某环节（选题调研/方案设计/实验实现/数据绘图/论文写作/润色投稿）；create_stage/rename_stage/delete_stage/move_stage 管理环节（删环节资源变未归类）。用户谈到「流程/拓扑/哪个接哪个/替代关系」或让你整理资源关系时用。from/to/resource 可用 id、标题或链接。",
+        "科研拓扑图：资源之间的关系与科研环节（Research topology graph）。list 查看环节泳道、节点与全部关系；add_edge 建关系——kind: flow 前后衔接（上游产出喂下游，如调研→写作）、replace 并列替换（同类二选一）、combine 配合组合（一起用）、reference 参考启发；remove_edge 删关系；set_stage 把资源放到某环节（可传多个环节，资源能跨环节；选题调研/方案设计/实验实现/数据绘图/论文写作/润色投稿）；create_stage/rename_stage/delete_stage/move_stage 管理环节（删环节资源变未归类）。用户谈到「流程/拓扑/哪个接哪个/替代关系」或让你整理资源关系时用。from/to/resource 可用 id、标题或链接。",
       args: {
         action: tool.schema.enum(["list", "add_edge", "remove_edge", "set_stage",
           "create_stage", "rename_stage", "delete_stage", "move_stage"]).describe("操作"),
@@ -280,7 +281,8 @@ export const ResearchLibraryTools = async () => ({
         label: tool.schema.string().optional().describe("关系短标签，如「产出初稿」「二选一」"),
         edgeId: tool.schema.string().optional().describe("remove_edge 时的关系 id（list 里有）"),
         resource: tool.schema.string().optional().describe("set_stage 的资源（id/标题/链接）"),
-        stage: tool.schema.string().optional().describe("环节名（set_stage/create_stage/rename_stage/delete_stage/move_stage）"),
+        stage: tool.schema.string().optional().describe("环节名（set_stage/create_stage/rename_stage/delete_stage/move_stage）；set_stage 也可以是环节名数组"),
+        stages: tool.schema.array(tool.schema.string()).optional().describe("set_stage 一次设多个环节（资源跨环节，第一项为主环节）"),
         newName: tool.schema.string().optional().describe("rename_stage 的新环节名"),
         color: tool.schema.string().optional().describe("环节颜色（十六进制）"),
         direction: tool.schema.enum(["left", "right"]).optional().describe("move_stage 方向"),
@@ -291,7 +293,9 @@ export const ResearchLibraryTools = async () => ({
         let result;
         if (args.action === "add_edge") result = addEdge(library, args);
         else if (args.action === "remove_edge") result = removeEdge(library, { id: args.edgeId, from: args.from, to: args.to, kind: args.kind });
-        else if (args.action === "set_stage") result = setStage(library, args);
+        else if (args.action === "set_stage") {
+          result = setStage(library, { resource: args.resource, stage: args.stages?.length ? args.stages : args.stage });
+        }
         else if (args.action === "create_stage") result = createStage(library, { name: args.stage, color: args.color });
         else if (args.action === "rename_stage") result = renameStage(library, { name: args.stage, newName: args.newName, color: args.color });
         else if (args.action === "delete_stage") result = deleteStage(library, { name: args.stage });

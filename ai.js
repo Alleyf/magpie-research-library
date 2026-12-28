@@ -402,8 +402,10 @@ const SYSTEM_TIDY = [
 ].join("\n");
 
 function stageListPrompt(stages) {
-  if (!stages.length) return "（用户还没有定义科研环节，stage 留空）";
-  return "stage 必须从这些里选一个（原样返回名字）：" + stages.join(" / ") + "；都不合适就留空。";
+  if (!stages.length) return "（用户还没有定义科研环节，stages 留空）";
+  // v0.8.7：一个资源可以跨多个环节。默认一个，确实同时服务两个环节才给两个，别乱撒。
+  return "stages 从这些里选 1-2 个（原样返回名字，按重要程度排序，第一个是主环节）：" + stages.join(" / ") +
+    "；只覆盖一个环节就给一个；都不合适就留空数组。";
 }
 
 export async function parseEntries({ entries = [], stages = [], collections = [], model = "", env = process.env, signal, timeoutMs } = {}) {
@@ -432,11 +434,11 @@ export async function parseEntries({ entries = [], stages = [], collections = []
   }).join("\n\n---\n\n");
 
   const prompt = [
-    "下面是我准备收进科研资源库的若干条目，以及我从网上抓到的原始材料。请为每一条判断：标题、类型、一句话用途、使用场景、标签、科研环节、适合的集合。",
+    "下面是我准备收进科研资源库的若干条目，以及我从网上抓到的原始材料。请为每一条判断：标题、类型、一句话用途、使用场景、标签、科研环节（可多个）、适合的集合。",
     stageListPrompt(stages),
     collections.length ? "collection 从这些里选一个（原样返回名字）：" + collections.join(" / ") + "；都不合适就留空。" : "collection 留空。",
     "不要编造材料里没有的事实：材料不足时 summary 写得保守一点（例如「待你补充用途」）。",
-    '输出格式：{"items":[{"i":0,"title":"","type":"","summary":"","scenario":"","tags":[""],"stage":"","collection":""}]}',
+    '输出格式：{"items":[{"i":0,"title":"","type":"","summary":"","scenario":"","tags":[""],"stages":[""],"collection":""}]}',
     "",
     materials,
   ].join("\n");
@@ -476,7 +478,13 @@ function cleanSuggestion(hit, src) {
   if (typeof hit?.summary === "string" && hit.summary.trim()) out.summary = hit.summary.trim().slice(0, 200);
   if (typeof hit?.scenario === "string" && hit.scenario.trim()) out.scenario = hit.scenario.trim().slice(0, 120);
   if (Array.isArray(hit?.tags)) out.tags = hit.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 5);
-  if (typeof hit?.stage === "string" && hit.stage.trim()) out.stage = hit.stage.trim();
+  if (Array.isArray(hit?.stages)) {
+    const list = hit.stages.map((s) => String(s).trim()).filter(Boolean).slice(0, 3);
+    if (list.length) { out.stages = list; out.stage = list[0]; }
+  } else if (typeof hit?.stage === "string" && hit.stage.trim()) {
+    out.stage = hit.stage.trim();
+    out.stages = [out.stage];
+  }
   if (typeof hit?.collection === "string" && hit.collection.trim()) out.collection = hit.collection.trim();
   if (src?.stars != null) out.stars = src.stars;
   if (src?.skillName) out.skillName = src.skillName;
@@ -510,20 +518,20 @@ export async function enrichResources({ resources = [], force = false, model = "
     if (src.skillName && (force || !r.skillName)) patch.skillName = src.skillName;
     if (src.topics?.length) patch.repoTopics = src.topics.slice(0, 10);
 
-    const needText = force || !r.summary || !r.tags?.length || !r.stage;
+    const needText = force || !r.summary || !r.tags?.length || !(r.stages?.length || r.stage);
     if (needText && (src.ok || r.notes || r.title)) {
       const prompt = [
         "给下面这条科研资源补全元信息，只输出 JSON。",
         stageListPrompt(stages),
         "材料不足时保守写，不要编造作者、年份、数据。",
-        `现有字段：标题=${r.title || ""}｜类型=${r.type || ""}｜用途=${r.summary || ""}｜标签=${(r.tags || []).join(",")}｜环节=${r.stage || ""}`,
+        `现有字段：标题=${r.title || ""}｜类型=${r.type || ""}｜用途=${r.summary || ""}｜标签=${(r.tags || []).join(",")}｜环节=${(r.stages?.length ? r.stages : [r.stage]).filter(Boolean).join(" + ")}`,
         `链接：${r.url || "（无）"}`,
         src.title ? `抓到的标题：${src.title}` : "",
         src.description ? `描述：${String(src.description).slice(0, 600)}` : "",
         src.topics?.length ? `topics：${src.topics.slice(0, 12).join(", ")}` : "",
         src.excerpt ? `正文摘录：${src.excerpt.slice(0, 1400)}` : "",
         r.notes ? `用户备注：${String(r.notes).slice(0, 400)}` : "",
-        '输出：{"summary":"","scenario":"","tags":[""],"stage":"","type":""}',
+        '输出：{"summary":"","scenario":"","tags":[""],"stages":[""],"type":""}',
       ].filter(Boolean).join("\n");
       try {
         const res = await chat([
@@ -535,7 +543,13 @@ export async function enrichResources({ resources = [], force = false, model = "
         if (hit.summary && (force || !r.summary)) patch.summary = String(hit.summary).slice(0, 200);
         if (hit.scenario && (force || !r.scenario)) patch.scenario = String(hit.scenario).slice(0, 120);
         if (Array.isArray(hit.tags) && (force || !r.tags?.length)) patch.tags = hit.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 5);
-        if (hit.stage && (force || !r.stage)) patch.stage = String(hit.stage).trim();
+        if (Array.isArray(hit.stages) && (force || !(r.stages?.length || r.stage))) {
+          const list = hit.stages.map((s) => String(s).trim()).filter(Boolean).slice(0, 3);
+          if (list.length) { patch.stages = list; patch.stage = list[0]; }
+        } else if (hit.stage && (force || !(r.stages?.length || r.stage))) {
+          patch.stage = String(hit.stage).trim();
+          patch.stages = [patch.stage];
+        }
         if (hit.type && RESOURCE_TYPES.includes(String(hit.type).trim()) && (force || !r.type)) patch.type = String(hit.type).trim();
       } catch (err) {
         // 停止 / 超时不是「这条补不了」：直接传上去，页面把这条落成「已停止 / 超时」
@@ -572,7 +586,8 @@ export async function organizeGraph({ library, model = "", env = process.env, si
     type: r.type || "",
     summary: String(r.summary || "").slice(0, 80),
     tags: (r.tags || []).slice(0, 4),
-    stage: stages.find((s) => s.id === r.stage)?.name || "",
+    stages: (r.stages?.length ? r.stages : [r.stage]).filter(Boolean)
+      .map((id) => stages.find((s) => s.id === id)?.name || "").filter(Boolean),
   }));
   if (!resources.length) return { plan: null, model, ms: 0, error: "资源库为空" };
 
@@ -580,13 +595,14 @@ export async function organizeGraph({ library, model = "", env = process.env, si
   const prompt = [
     "这是我的科研资源库：资源 + 科研环节（泳道）。请做两件事。",
     "一、把这些资源摆到合适的环节里（可以新增极少数环节，但优先用现有环节）；同一环节内给出推荐顺序（越靠前的越该先做/越基础）。",
+    "注意：不少资源会同时服务多个环节（例如一个绘图脚本既在「实验实现」也在「数据绘图」）。assign 里给数组就是用多个环节，最多两个，别为了凑数乱撒。",
     "二、给出资源之间的关系，用于拓扑连线。只在关系确实成立时连，宁少勿多；不要重复已有关系；不要自环。",
     `关系 kind 只能是：${edgeNames}。`,
     "现有环节（按顺序）：" + (stages.length ? stages.map((s) => s.name).join(" → ") : "（用户还没定义）"),
     "资源（id 必须原样返回）：",
     JSON.stringify(resources),
     "已有关系（别重复）：" + JSON.stringify((library.edges || []).map((e) => [e.from, e.to, e.kind])),
-    '输出 JSON：{"stages":{"add":[{"name":"","color":""}]},"assign":{"<资源id>":"<环节名>"},"order":{"<环节名>":[<资源id>...]},"edges":[{"from":<id>,"to":<id>,"kind":"flow","label":""}],"notes":"一句话说明你的判断"}',
+    '输出 JSON：{"stages":{"add":[{"name":"","color":""}]},"assign":{"<资源id>":"<环节名>" 或 ["<环节名>","<环节名>"]},"order":{"<环节名>":[<资源id>...]},"edges":[{"from":<id>,"to":<id>,"kind":"flow","label":""}],"notes":"一句话说明你的判断"}',
   ].join("\n");
 
   const res = await chat([
