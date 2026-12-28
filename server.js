@@ -8,6 +8,7 @@
 // 只有内置模块，不装依赖。
 
 import { createServer } from "node:http";
+import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
@@ -265,6 +266,18 @@ export async function startService({ options = {} } = {}) {
           return send(res, 200, { ok: true, file, bytes: buf.length, clipboard: clip.ok, note: clip.note || "" });
         }
 
+        // v0.9.0：页面在 sandbox="allow-scripts" 的 iframe 里，`<a target="_blank">` 会被
+        // 静默拦掉 —— 详情里点「打开链接」没反应。改成让服务端用系统默认程序打开。
+        if (path === "/api/open" && req.method === "POST") {
+          const body = await readBody(req);
+          const target = String(body?.url || "").trim();
+          if (!/^https?:\/\//i.test(target) || target.length > 2000 || /[\s\u0000-\u001f]/.test(target)) {
+            return send(res, 400, { error: "只支持 http/https 链接" });
+          }
+          const r = await openInBrowser(target);
+          return send(res, r.ok ? 200 : 500, r);
+        }
+
         // 添加资源时的解析补全：抓线上材料 → 模型判断标题/类型/用途/标签/环节/集合
         if (path === "/api/ai/parse" && req.method === "POST") {
           const body = await readBody(req);
@@ -424,6 +437,27 @@ async function readLastParse() {
 }
 async function clearLastParse() {
   try { await unlink(lastParseFile()); } catch { /* 没有就算了 */ }
+}
+
+// v0.9.0：用系统默认程序打开链接（页面沙箱里 window.open / target=_blank 都被拦）。
+// Windows 走 rundll32 的 FileProtocolHandler，不经过 cmd 解析，URL 里的 & 之类不会被拆开。
+function openInBrowser(url) {
+  return new Promise((resolve) => {
+    try {
+      const plat = process.platform;
+      const child = plat === "win32"
+        ? spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], { detached: true, stdio: "ignore", windowsHide: true })
+        : plat === "darwin"
+          ? spawn("open", [url], { detached: true, stdio: "ignore" })
+          : spawn("xdg-open", [url], { detached: true, stdio: "ignore" });
+      let settled = false;
+      child.on("error", (e) => { if (settled) return; settled = true; resolve({ ok: false, error: String((e && e.message) || e) }); });
+      child.unref();
+      setTimeout(() => { if (settled) return; settled = true; resolve({ ok: true, url }); }, 300);
+    } catch (e) {
+      resolve({ ok: false, error: String((e && e.message) || e) });
+    }
+  });
 }
 
 export function sanitizePlan(plan, library) {  if (!plan || typeof plan !== "object") return null;

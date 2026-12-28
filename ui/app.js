@@ -1440,7 +1440,7 @@
         (r.useCount ? " · 用过 " + r.useCount + " 次" : "") +
         (r.lastUsedAt ? " · 最近使用 " + esc(r.lastUsedAt.slice(0, 10)) : "") + "</div>" +
       '<div class="row detail-actions">' +
-        (r.url ? '<a class="btn-link" href="' + esc(r.url) + '" target="_blank" rel="noopener noreferrer">打开链接</a>' +
+        (r.url ? '<button type="button" id="d-open-url" class="btn-link" title="用系统默认浏览器打开">打开链接</button>' +
           '<button type="button" id="d-copy-url">复制链接</button>' : "") +
         (r.shareCode ? '<button type="button" id="d-copy-code">复制口令</button>' : "") +
         (r.prompt ? '<button type="button" id="d-copy-prompt" class="accent">复制提示词</button>' : "") +
@@ -1591,6 +1591,18 @@
     });
     $("d-rating").addEventListener("change", function (e) { r.rating = Number(e.target.value); touch(r); scheduleSave(); render(); });
     var cu = $("d-copy-url"); if (cu) cu.addEventListener("click", function () { copyText(r.url, cu); });
+    // v0.9.0：插件页跑在 sandbox="allow-scripts" 的 iframe 里，target=_blank 会被静默拦掉，
+    // 所以「打开链接」交给本地服务去喊系统默认浏览器；万一失败，顺手把链接复制好。
+    var ou = $("d-open-url");
+    if (ou) ou.addEventListener("click", function () {
+      ou.disabled = true;
+      api("/api/open", { body: { url: r.url } }).then(function () {
+        toast("已在默认浏览器打开");
+      }).catch(function (err) {
+        copyText(r.url, ou);
+        toast("打不开（" + ((err && err.message) || err) + "），链接已复制");
+      }).then(function () { setTimeout(function () { ou.disabled = false; }, 400); });
+    });
     var ccode = $("d-copy-code"); if (ccode) ccode.addEventListener("click", function () { copyText(r.shareCode, ccode); });
     var cpr = $("d-copy-prompt"); if (cpr) cpr.addEventListener("click", function () { copyText(r.prompt, cpr); });
     var cc = $("d-copy-cmd"); if (cc) cc.addEventListener("click", function () { copyText(r.command, cc); });
