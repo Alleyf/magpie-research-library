@@ -9,7 +9,7 @@
 
 import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { join, extname, normalize, dirname } from "node:path";
@@ -276,8 +276,29 @@ export async function startService({ options = {} } = {}) {
             const stages = (state.library.stages || []).map((s) => s.name);
             const collections = (state.library.collections || []).map((c) => c.name);
             const out = await parseEntries({ entries: body.entries || [], stages, collections, model, signal: guard.signal, timeoutMs: guard.timeoutMs });
+            // v0.8.8：解析结果先在服务端留一份 —— 页面在解析途中被关掉（关 magpie
+            // 窗口、刷新插件页）时，下次打开还能把它捡回来。
+            await saveLastParse({
+              at: new Date().toISOString(),
+              model: out.model || model,
+              in: (body.entries || []).map((e) => ({ url: e.url || "", text: e.text || "", title: e.title || "", type: e.type || "" })),
+              items: out.items || [],
+            });
             return send(res, 200, out);
           } finally { guard.done(); }
+        }
+
+        // 上一次解析的结果（页面启动时问一次：有就填回添加面板）
+        if (path === "/api/ai/parse/last" && req.method === "GET") {
+          const hit = await readLastParse();
+          if (!hit) return send(res, 200, { draft: null });
+          const ageMin = (Date.now() - Date.parse(hit.at || 0)) / 60000;
+          if (!(ageMin >= 0 && ageMin < 60)) return send(res, 200, { draft: null, stale: true });
+          return send(res, 200, { draft: hit });
+        }
+        if (path === "/api/ai/parse/last" && req.method === "DELETE") {
+          await clearLastParse();
+          return send(res, 200, { ok: true });
         }
 
         // 已入库资源的元信息补全（star / 仓库话题 / SKILL / 一句话用途 / 标签 / 环节）
@@ -388,8 +409,24 @@ export async function startService({ options = {} } = {}) {
 
 /* ---------- 模型给的计划先过一遍，别把脏数据写进库 ---------- */
 
-export function sanitizePlan(plan, library) {
-  if (!plan || typeof plan !== "object") return null;
+// v0.8.8：最近一次 AI 解析结果的小存档（和 library.json 同目录），
+// 页面在解析途中被关掉也能在下次打开时捡回来；导入/清空后由页面删掉。
+function lastParseFile() { return join(dirname(storeFile()), "last-parse.json"); }
+async function saveLastParse(stamp) {
+  try {
+    const file = lastParseFile();
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify(stamp, null, 2) + "\n");
+  } catch { /* 存档失败不影响本次解析 */ }
+}
+async function readLastParse() {
+  try { return JSON.parse(await readFile(lastParseFile(), "utf8")); } catch { return null; }
+}
+async function clearLastParse() {
+  try { await unlink(lastParseFile()); } catch { /* 没有就算了 */ }
+}
+
+export function sanitizePlan(plan, library) {  if (!plan || typeof plan !== "object") return null;
   const byId = new Map((library.resources || []).map((r) => [Number(r.id), r]));
   const byName = new Map((library.stages || []).map((s) => [s.name, s]));
   const existing = new Set((library.edges || []).map((e) => `${e.from}>${e.to}>${e.kind}`));

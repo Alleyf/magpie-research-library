@@ -1592,6 +1592,118 @@
       return st ? st.id : null;
     }).filter(Boolean);
   }
+  // v0.8.8：AI 解析的结果不能因为关窗口就白跑一趟 —— 解析成功后把「表单 + 解析结果」
+  // 一起写进 library.json 的 ui.addDraft，重开页面/插件时再捡回来。
+  // 面板里的 DOM 在关面板时不会销毁（只是 hidden），所以「关添加面板」本来就不丢；
+  // 真正会丢的是关掉 magpie 窗口、刷新插件页 —— 那份页面内存状态没有落盘，靠这里补。
+  function draftSnapshot(entries) {
+    return {
+      at: nowIso(),
+      form: {
+        type: $("add-type") ? $("add-type").value : "",
+        text: $("add-text") ? $("add-text").value : "",
+        prompt: $("add-prompt") ? $("add-prompt").value : "",
+        title: $("add-title") ? $("add-title").value : "",
+        summary: $("add-summary") ? $("add-summary").value : "",
+        scenario: $("add-scenario") ? $("add-scenario").value : "",
+        tags: $("add-tags") ? $("add-tags").value : "",
+        collection: $("add-collection") ? $("add-collection").value : "",
+        stages: selectedAddStages(),
+      },
+      entries: entries.map(function (e) {
+        return {
+          raw: e.raw, url: e.url, title: e.title, type: e.type, source: e.source,
+          notes: e.notes, prompt: e.prompt, shareCode: e.shareCode,
+          tags: (e.tags || []).slice(), share: !!e.share, duplicate: !!e.duplicate,
+          ai: e.ai || null,
+        };
+      }),
+    };
+  }
+  function stashAddDraft(entries) {
+    if (!entries || !entries.length) return;
+    ui.addDraft = draftSnapshot(entries);
+    saveNow();   // 立刻落盘（不等 1.2s 防抖），关窗/刷新的窗口期尽量短
+  }
+  function clearAddDraft(quiet) {
+    ui.addDraft = null;
+    addDraft = { key: "", entries: null };
+    ["add-text", "add-title", "add-summary", "add-scenario", "add-tags", "add-prompt"].forEach(function (i) { if ($(i)) $(i).value = ""; });
+    if ($("add-preview")) $("add-preview").innerHTML = "";
+    if (!quiet && $("add-notice")) $("add-notice").textContent = "已清空。";
+    api("/api/ai/parse/last", { method: "DELETE" }).catch(function () {});
+    saveNow();
+  }
+  // 重开添加面板时：内存里没有草稿、但库里有上次没导入的解析结果 → 还原表单和预览
+  function restoreAddDraft() {
+    var d = ui.addDraft;
+    if (!d || !d.entries || !d.entries.length) return false;
+    if (addDraft.entries) return false;   // 内存里还有，别覆盖用户正在改的
+    var f = d.form || {};
+    if ($("add-type") && f.type) $("add-type").value = f.type;
+    var isPrompt = $("add-type") && $("add-type").value === "提示词";
+    if ($("add-prompt-wrap")) $("add-prompt-wrap").hidden = !isPrompt;
+    if ($("add-text") && $("add-text").closest("label")) $("add-text").closest("label").hidden = isPrompt;
+    if ($("add-preview-btn")) $("add-preview-btn").hidden = isPrompt;
+    if ($("add-preview")) $("add-preview").hidden = isPrompt;
+    if ($("add-text")) $("add-text").value = f.text || "";
+    if ($("add-prompt")) $("add-prompt").value = f.prompt || "";
+    if ($("add-title")) $("add-title").value = f.title || "";
+    if ($("add-summary")) $("add-summary").value = f.summary || "";
+    if ($("add-scenario")) $("add-scenario").value = f.scenario || "";
+    if ($("add-tags")) $("add-tags").value = f.tags || "";
+    render();                                  // 环节胶囊按当前环节重建
+    if (f.collection !== undefined && $("add-collection")) $("add-collection").value = f.collection;
+    if (f.stages && f.stages.length) {
+      Array.from($("add-stages").querySelectorAll(".chip")).forEach(function (b) {
+        var on = f.stages.indexOf(b.dataset.stage) >= 0;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    }
+    addDraft = { key: addKey(), entries: d.entries };
+    renderAddPreview(d.entries);
+    var when = String(d.at || "").slice(5, 16).replace("T", " ");
+    var tip = document.createElement("p");
+    tip.className = "hint preview-hint";
+    tip.id = "add-restore-tip";
+    tip.textContent = "上面是上次" + (when ? "（" + when + "）" : "") +
+      "的解析结果，还没导入，已经填回来了 —— 确认导入，或点「清空」丢掉。";
+    $("add-preview").appendChild(tip);
+    return true;
+  }
+  // 页面起来时问一次服务端：上次解析的存档还在不在（解析途中关窗口也能捡回来）
+  function pickLastParse() {
+    if (ui.addDraft || addDraft.entries) return;
+    api("/api/ai/parse/last").then(function (data) {
+      var d = data && data.draft;
+      if (!d || !d.items || !d.items.length) return;
+      if (ui.addDraft || addDraft.entries) return;   // 这期间用户自己解析过了，别抢
+      var ins = d.in || [];
+      var entries = ins.map(function (it, i) {
+        var hit = d.items.filter(function (x) { return Number(x.i) === i; })[0] || null;
+        return {
+          raw: it.text || it.url || "",
+          url: it.url || "",
+          title: it.title || (hit && hit.title) || it.url || ("第 " + (i + 1) + " 条"),
+          type: it.type || "", tags: [], ai: hit,
+        };
+      });
+      var isPrompt = ins.length === 1 && ins[0].type === "提示词";
+      var text = ins.map(function (it) { return it.text || it.url || ""; }).filter(Boolean).join("\n");
+      ui.addDraft = {
+        at: d.at,
+        form: {
+          type: isPrompt ? "提示词" : "", text: isPrompt ? "" : text,
+          prompt: isPrompt ? (ins[0].text || "") : "",
+          title: "", summary: "", scenario: "", tags: "", collection: "", stages: [],
+        },
+        entries: entries,
+      };
+      scheduleSave();
+      toast("上次 AI 解析的结果还在，点「添加资源」接着导入");
+    }).catch(function () { /* 没有就没有 */ });
+  }
   function submitAdd() {
     var typeSel = $("add-type") ? $("add-type").value : "";
     var entries;
@@ -1670,7 +1782,10 @@
     $("add-preview").innerHTML = "";
     $("add-notice").textContent = "";
     closePanels();
-    addDraft = { key: "", entries: null };    scheduleSave(); render();
+    addDraft = { key: "", entries: null };
+    ui.addDraft = null;   // 已导入，落盘草稿就作废
+    api("/api/ai/parse/last", { method: "DELETE" }).catch(function () {});
+    scheduleSave(); render();
     toast("已导入 " + chosen.length + " 条" +
       (entries.length - chosen.length ? "（跳过 " + (entries.length - chosen.length) + " 条重复/未选）" : ""));
     // 导入后自动让模型补全（真实材料 + 一句话用途 + 标签 + 环节）；关了就在 AI 面板里手动跑
@@ -1900,6 +2015,7 @@
       });
       addDraft = { key: addKey(), entries: entries };
       renderAddPreview(entries);
+      stashAddDraft(entries);   // 落盘：关窗口/刷新页面后还能捡回来
       $("add-notice").textContent = "AI 解析完成：" + (data.items || []).length + " 条 · " + shortModel(data.model || AI.model);
       jobEnd("解析完成：" + (data.items || []).length + " 条 · " + shortModel(data.model || AI.model));
     }).catch(function (err) {
@@ -3405,6 +3521,8 @@
       if (savedUi && (savedUi.view === "card" || savedUi.view === "list")) ui.view = savedUi.view;
       if (savedUi && savedUi.sort) ui.sort = savedUi.sort;
       if (savedUi && (savedUi.mode === "topo" || savedUi.mode === "library")) ui.mode = savedUi.mode;
+      // 上次没导入的解析草稿（关窗口/刷新页面后由它捡回来）
+      if (savedUi && savedUi.addDraft && savedUi.addDraft.entries) ui.addDraft = savedUi.addDraft;
       // 用户手动选过的主题优先于 magpie 传进来的 theme 参数
       if (savedUi && (savedUi.theme === "light" || savedUi.theme === "dark")) {
         ui.theme = savedUi.theme;
@@ -3441,8 +3559,10 @@
     $("add-btn").addEventListener("click", function () {
       if (panelOpen() && !$("add-panel").hidden) { closePanels(); return; }
       openPanel("add-panel");
+      restoreAddDraft();   // 上次没导入的解析结果，重开面板就填回来
     });
-    $("add-cancel").addEventListener("click", closePanels);
+    $("add-cancel").addEventListener("click", closePanels);   // 只关面板：草稿留着，下次打开还在
+    $("add-clear").addEventListener("click", function () { clearAddDraft(false); });
     // 添加面板的环节胶囊是多选：重建 DOM 后靠事件委托接住点击
     $("add-panel").addEventListener("click", function (e) {
       var chip = e.target && e.target.closest ? e.target.closest("#add-stages .chip") : null;
@@ -3465,7 +3585,9 @@
     });
     $("add-preview-btn").addEventListener("click", function () {
       var entries = parsePaste($("add-text").value);
+      addDraft = { key: addKey(), entries: entries };
       renderAddPreview(entries);
+      stashAddDraft(entries);
       $("add-notice").textContent = entries.length
         ? "解析出 " + entries.length + " 条，勾选后确认导入。" : "没有可解析的内容。";
     });
@@ -3571,6 +3693,7 @@
         else $("save-state").textContent = "已保存";
         // 起来之后后台补真图标（URL favicon / GitHub 作者头像），不挡首屏
         setTimeout(function () { hydrateIcons({}); }, 700);
+        setTimeout(function () { pickLastParse(); }, 900);
       } else {
         boot(seed);
         scheduleSave();
