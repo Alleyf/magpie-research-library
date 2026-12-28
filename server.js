@@ -356,9 +356,10 @@ export async function startService({ options = {} } = {}) {
   });
 
   // 端口固定（带路页只能盲跳）。被上一次的宿主占着就等一下 —— 窗口里同时开着
-  // 命令行 magpie 和桌面 magpie 时，抢同一个端口是常态。
+  // 命令行 magpie 和桌面 magpie 时，抢同一个端口是常态；改代码触发热重载时，
+  // 老实例往往要几秒才释放，所以等到 24 秒（v0.8.7 起从 6 秒放宽）。
   let bound = false;
-  for (let i = 0; i < 12 && !bound; i++) {
+  for (let i = 0; i < 48 && !bound; i++) {
     try {
       await bindOn(wantPort);
       bound = true;
