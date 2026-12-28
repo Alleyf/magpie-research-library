@@ -326,7 +326,7 @@ export async function startService({ options = {} } = {}) {
             const ids = Array.isArray(body.ids) ? body.ids.map(Number) : null;
             const targets = library.resources.filter((r) => !ids || ids.includes(Number(r.id)));
             const stages = (library.stages || []).map((s) => s.name);
-            const out = await enrichResources({ resources: targets, force: !!body.force, model, stages, signal: guard.signal, timeoutMs: guard.timeoutMs });
+            const out = await enrichResources({ resources: targets, force: !!body.force, forceTitle: !!body.forceTitle, model, stages, signal: guard.signal, timeoutMs: guard.timeoutMs });
             return send(res, 200, out);
           } finally { guard.done(); }
         }

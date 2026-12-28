@@ -94,7 +94,7 @@
     });
   }
   /* --- 设置面板统一收进模态窗（v0.7.4：不再向下展开把列表挤走） --- */
-  var PANEL_IDS = ["stage-panel", "manage-panel", "add-panel", "enrich-panel", "ai-panel", "job-panel", "prompt-panel", "io-panel"];
+  var PANEL_IDS = ["stage-panel", "manage-panel", "add-panel", "enrich-panel", "reai-panel", "ai-panel", "job-panel", "prompt-panel", "io-panel"];
   function mountPanels() {
     var body = $("modal-body");
     if (!body) return;
@@ -1445,6 +1445,7 @@
         (r.shareCode ? '<button type="button" id="d-copy-code">复制口令</button>' : "") +
         (r.prompt ? '<button type="button" id="d-copy-prompt" class="accent">复制提示词</button>' : "") +
         (r.url ? '<button type="button" id="d-ai" class="accent" title="抓线上材料，用 magpie 的模型补一句话用途、标签、环节">AI 补全这条</button>' : "") +
+        (r.url ? '<button type="button" id="d-reai" title="重新抓线上材料，覆盖这条的用途 / 场景 / 标签 / 环节 / star（纠正上次解析错的）">AI 重抓这条</button>' : "") +
         (r.url ? '<button type="button" id="d-reparse" title="只标记待补全，交给 agent 的 enrich 工具">交给 agent 补全</button>' : "") +
         '<button type="button" id="d-use">标记已使用</button>' +
         '<button type="button" id="d-pin">' + (r.pinned ? "取消置顶" : "置顶") + "</button>" +
@@ -1612,6 +1613,12 @@
       dai.disabled = true;
       dai.textContent = "补全中…";
       if (!aiEnrich([r.id], {})) { dai.disabled = false; dai.textContent = "AI 补全这条"; }
+    });
+    var dreai = $("d-reai"); if (dreai) dreai.addEventListener("click", function () {
+      if (AI.busy) { toast("上一个 AI 任务还在跑，进度在右下角"); return; }
+      dreai.disabled = true;
+      dreai.textContent = "重抓中…";
+      if (!aiEnrich([r.id], { force: true, undo: true })) { dreai.disabled = false; dreai.textContent = "AI 重抓这条"; }
     });
     var dre = $("d-reparse"); if (dre) dre.addEventListener("click", function () {
       markPending(r);
@@ -2139,17 +2146,70 @@
   // 补全：只填缺失字段（force 时连已有的一起改），页面负责写回与保存。
   // v0.7.4：一条一个请求，进度卡里逐条落「进行中 → 完成 / 跳过 / 失败」，
   // 不再是一整块 textarea 日志（它在下半屏，用户根本看不到）。
+  /* --- v0.9.1：一键重新校正元信息（覆盖上次解析错的） --- */
+  function reaiScopeIds() {
+    var el = document.querySelector('input[name="reai-scope"]:checked');
+    var scope = el ? el.value : "all";
+    if (scope === "selected") return selectedIds();
+    if (scope === "filtered") return filtered().map(function (r) { return r.id; });
+    return null;   // 全部
+  }
+  function reaiQueue() {
+    var ids = reaiScopeIds();
+    var list = ids === null ? state.resources : state.resources.filter(function (r) { return ids.indexOf(r.id) >= 0; });
+    return list.filter(function (r) { return !!r.url || !!r.notes; });
+  }
+  function reaiUpdateCount() {
+    var n = reaiQueue().length;
+    var scope = (document.querySelector('input[name="reai-scope"]:checked') || {}).value || "all";
+    var label = scope === "selected" ? "选中的" : scope === "filtered" ? "当前筛选出的" : "";
+    $("reai-count").textContent = "将处理 " + n + " 条" + label + "资源（没有链接也没有备注的会跳过），每条一次模型请求；中途可在右下角卡片停止。";
+    if ($("reai-notice")) $("reai-notice").textContent = n ? "" : "这个范围内没有可重抓的资源（需要链接或备注）";
+  }
+  function wireReai() {
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="reai-scope"]'), function (el) {
+      el.addEventListener("change", reaiUpdateCount);
+    });
+    $("reai-close").addEventListener("click", closePanels);
+    $("reai-run").addEventListener("click", function () {
+      var ids = reaiScopeIds();
+      if (!reaiQueue().length) { reaiUpdateCount(); return; }
+      var withTitle = !!($("reai-title") && $("reai-title").checked);
+      closePanels();
+      if (!aiEnrich(ids, { force: true, forceTitle: withTitle, undo: true })) return;
+      toast(withTitle ? "开始重抓（含标题覆盖）" : "开始重抓：用途 / 标签 / 环节 / star 会被覆盖，标题不动");
+    });
+    $("reai-fill").addEventListener("click", function () {
+      var ids = reaiScopeIds();
+      closePanels();
+      if (!aiEnrich(ids, { force: false })) return;
+    });
+  }
+
   function aiEnrich(ids, opts) {
     opts = opts || {};
     if (AI.busy) { toast("上一个 AI 任务还在跑，进度在右下角"); return false; }
     var targets = ids && ids.length
       ? state.resources.filter(function (r) { return ids.indexOf(r.id) >= 0; })
       : state.resources.slice();
-    var queue = targets.filter(opts.force ? function () { return true; } : needsAiEnrich);
+    // force 覆盖重写时，没有任何可抓材料的条目（既没链接也没备注）跳过，免得模型凭空编
+    var queue = targets.filter(opts.force
+      ? function (r) { return !!r.url || !!r.notes; }
+      : needsAiEnrich);
     if (!queue.length) {
-      toast(ids && ids.length === 1 ? "这条元信息已经齐了：star / 用途 / 标签 / 环节都不缺" : "没有缺元信息的资源——star / 描述 / 用途 / 标签都齐了");
+      toast(opts.force
+        ? "没有可重抓的资源：这些条目既没有链接也没有备注，模型没材料可抓"
+        : (ids && ids.length === 1 ? "这条元信息已经齐了：star / 用途 / 标签 / 环节都不缺" : "没有缺元信息的资源——star / 描述 / 用途 / 标签都齐了"));
       return false;
     }
+    if (!AI.model) {
+      toast("先选一个模型：右上角「AI 设置」里挑");
+      closePanels();
+      $("ai-panel").hidden = false;
+      return false;
+    }
+    // 覆盖重写会改掉现有字段，先留一份快照，跑完可以撤销（v0.9.1）
+    var snap = opts.undo ? JSON.stringify(state.resources) : "";
 
     var single = queue.length === 1;
     var byId = {};
@@ -2162,9 +2222,9 @@
 
     AI.busy = true;
     aiBeginJob();
-    jobStart(single ? "AI 补全这条元信息" : "AI 补全元信息",
+    jobStart(single ? (opts.force ? "AI 重抓这条元信息" : "AI 补全这条元信息") : (opts.force ? "AI 重抓元信息（覆盖）" : "AI 补全元信息"),
       queue.map(function (r) { return { id: r.id, name: r.title }; }),
-      { step: shortModel(AI.model) + " · 逐条抓材料再补字段 · 单请求 " + (Number(AI.timeoutSec) || 120) + "s 超时" });
+      { step: shortModel(AI.model) + " · 逐条抓材料再" + (opts.force ? "重写" : "补") + "字段 · 单请求 " + (Number(AI.timeoutSec) || 120) + "s 超时" });
 
     function pump() {
       if (JOB.stopped) { stopRest(); return finish(); }
@@ -2183,7 +2243,7 @@
       var r = byId[id];
       running++;
       jobItem(id, "run", "抓材料 + 整理…");
-      api("/api/ai/enrich", { body: { library: state, ids: [id], model: AI.model, force: !!opts.force, timeoutSec: AI.timeoutSec }, signal: aiSignal() })
+      api("/api/ai/enrich", { body: { library: state, ids: [id], model: AI.model, force: !!opts.force, forceTitle: !!opts.forceTitle, timeoutSec: AI.timeoutSec }, signal: aiSignal() })
         .then(function (data) {
           if (data && data.aborted) {
             var why = data.aborted === "timeout" ? "超时（" + (Number(AI.timeoutSec) || 120) + "s）" : "已停止";
@@ -2218,7 +2278,7 @@
       AI.ctrl = null;
       var bits = [];
       if (stopped) bits.push("已停止 " + stopped + " 条");
-      if (patched) bits.push("补全 " + patched + " 条");
+      if (patched) bits.push((opts.force ? "重写 " : "补全 ") + patched + " 条");
       if (skipped) bits.push(skipped + " 条没补到新信息");
       if (failed) bits.push(failed + " 条失败");
       var summary = bits.join("，") || "没补到新东西";
@@ -2226,13 +2286,24 @@
       jobEnd(summary, failed > 0, keep);
       if (patched) { scheduleSave(); render(); }
       if (single && !$("detail").hidden) openDetail(queue[0].id);
-      toast("AI 补全：" + summary);
+      // 覆盖重写是破坏性动作：给一次撤销（只回滚资源数组，别的改动不动）
+      if (snap && patched) {
+        toast("AI " + (opts.force ? "重抓" : "补全") + "：" + summary, function () {
+          state.resources = JSON.parse(snap);
+          scheduleSave(); render();
+          toast("已恢复重抓前的元信息");
+        });
+      } else {
+        toast("AI " + (opts.force ? "重抓" : "补全") + "：" + summary);
+      }
     }
     return true;
   }
 
   function applyAiPatch(r, patch) {
     var changed = [];
+    // 标题只在「连标题也改」时由服务端给出（patch.title），否则你自己改过的标题不会被碰
+    if (patch.title && patch.title !== r.title) { r.title = patch.title; changed.push("标题"); }
     ["summary", "scenario", "type"].forEach(function (k) {
       if (patch[k] && patch[k] !== r[k]) { r[k] = patch[k]; changed.push(k === "summary" ? "用途" : k === "scenario" ? "场景" : "类型"); }
     });
@@ -2787,6 +2858,11 @@
       batch.selected = {};
       scheduleSave(); render();
       toast("已移动 " + ids.length + " 条到「" + collectionName(cid) + "」");
+    });
+    $("batch-reai").addEventListener("click", function () {
+      var ids = selectedIds();
+      if (!ids.length) { toast("先选几条"); return; }
+      aiEnrich(ids, { force: true, undo: true });
     });
     $("batch-tag-btn").addEventListener("click", function () {
       var ids = selectedIds();
@@ -3703,9 +3779,10 @@
     $("export-btn").addEventListener("click", function () { showIo("export"); });
     $("import-btn").addEventListener("click", function () { showIo("import"); });
     $("enrich-btn").addEventListener("click", function () {
-      // 批量补全：stars + Skill 描述（不强制重抓图标，避免覆盖用户自定义图标）；
-      // 单条真实图标可用详情里的「重新解析」。
-      enrichAllLocal({ force: false, icon: false });
+      // v0.9.1：这里改成「重新校正元信息」面板 —— 既能只补缺失，也能覆盖重写上次解析错的
+      if (AI.busy) { toast("上一个 AI 任务还在跑，进度在右下角"); return; }
+      openPanel("reai-panel");
+      reaiUpdateCount();
     });
     $("prompt-btn").addEventListener("click", showPrompt);
     $("prompt-close").addEventListener("click", closePanels);
@@ -3758,6 +3835,7 @@
     });
     wireBatch();
     wireTopo();
+    wireReai();
     $("mode-library").addEventListener("click", function () {
       ui.mode = "library"; scheduleSave(); render();
     });

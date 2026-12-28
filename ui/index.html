@@ -189,6 +189,26 @@
         <p class="hint">开始后进度在右下角的进度卡里：逐条显示进行中 / 完成 / 跳过，不用在这里等。</p>
       </section>
 
+      <section id="reai-panel" class="panel" hidden>
+        <h2>AI 重新校正元信息</h2>
+        <p class="hint">上次模型把用途 / 标签 / 环节写歪了，就在这里重抓重写：重新抓线上材料（GitHub 描述、topics、SKILL.md、star，网页标题与摘要），再让模型重新判断并覆盖。标题默认不动。</p>
+        <div class="row">
+          <label class="radio"><input type="radio" name="reai-scope" value="all" checked> 全部资源</label>
+          <label class="radio"><input type="radio" name="reai-scope" value="filtered"> 仅当前筛选结果</label>
+          <label class="radio"><input type="radio" name="reai-scope" value="selected"> 仅选中项</label>
+        </div>
+        <label class="radio"><input type="checkbox" id="reai-title"> 连标题也改成抓到的标题</label>
+        <p id="reai-count" class="hint"></p>
+        <div class="row">
+          <button type="button" id="reai-run" class="primary">开始重抓（覆盖）</button>
+          <button type="button" id="reai-fill">只补缺失（不覆盖）</button>
+          <span id="reai-notice" class="notice"></span>
+          <span class="spacer"></span>
+          <button type="button" id="reai-close">取消</button>
+        </div>
+        <p class="hint">逐条进度在右下角卡片里（可随时停止、点「详情」看全文）。覆盖范围：用途 / 场景 / 标签 / 科研环节 / 类型 / star / SKILL 名。</p>
+      </section>
+
       <section id="job-panel" class="panel" hidden>
         <h2 id="job-panel-title">AI 任务</h2>
         <p id="job-panel-meta" class="hint"></p>
@@ -310,6 +330,7 @@
   <button id="batch-move" type="button">移动</button>
   <input id="batch-tag" type="text" placeholder="加标签" aria-label="批量添加标签">
   <button id="batch-tag-btn" type="button">加标签</button>
+  <button id="batch-reai" type="button" title="用模型重新抓取，覆盖这几条的用途/标签/环节">AI 重抓</button>
   <button id="batch-delete" type="button" class="danger">删除</button>
   <button id="batch-cancel" type="button" class="ghost">退出多选</button>
 </div>

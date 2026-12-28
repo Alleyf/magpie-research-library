@@ -504,7 +504,7 @@ function fallbackFromSource(src) {
 
 /* ---------- 任务 2：给已入库的资源补全元信息 ---------- */
 
-export async function enrichResources({ resources = [], force = false, model = "", stages = [], env = process.env, signal, timeoutMs } = {}) {
+export async function enrichResources({ resources = [], force = false, forceTitle = false, model = "", stages = [], env = process.env, signal, timeoutMs } = {}) {
   const list = (resources || []).slice(0, 12);
   const patches = [];
   let usedModel = model;
@@ -517,11 +517,16 @@ export async function enrichResources({ resources = [], force = false, model = "
     if (src.stars != null && (force || r.stars == null)) { patch.stars = src.stars; patch.starsSource = src.starsSource || null; }
     if (src.skillName && (force || !r.skillName)) patch.skillName = src.skillName;
     if (src.topics?.length) patch.repoTopics = src.topics.slice(0, 10);
+    // v0.9.1：明确要求连标题一起改时才回写标题，别默认动用户自己起的名字
+    if (forceTitle && force && src.title && String(src.title).trim() && String(src.title).trim() !== r.title) {
+      patch.title = String(src.title).trim().slice(0, 120);
+    }
 
     const needText = force || !r.summary || !r.tags?.length || !(r.stages?.length || r.stage);
     if (needText && (src.ok || r.notes || r.title)) {
       const prompt = [
         "给下面这条科研资源补全元信息，只输出 JSON。",
+        force ? "这是「重新校正」：现有字段可能是上次解析错了的，请以抓到的材料为准重新判断，不要照抄现有值。" : "",
         stageListPrompt(stages),
         "材料不足时保守写，不要编造作者、年份、数据。",
         `现有字段：标题=${r.title || ""}｜类型=${r.type || ""}｜用途=${r.summary || ""}｜标签=${(r.tags || []).join(",")}｜环节=${(r.stages?.length ? r.stages : [r.stage]).filter(Boolean).join(" + ")}`,
