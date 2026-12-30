@@ -2313,8 +2313,10 @@
           if (st.updated) bits.push("更新 " + st.updated);
           if (st.removed) bits.push("移除 " + st.removed);
           if (st.remapped) bits.push("id 避让 " + st.remapped);
+          if (st.merged) bits.push("合并重名 " + st.merged);
           if (!bits.length) bits.push("没有变化");
         }
+        if (!data.pulled && data.pushed && st.merged) bits.push("合并重名 " + st.merged);
         if (data.created) bits.push("新建了云端仓库");
         bits.push(data.pushed ? "已推送" : (mode === "pull" ? "只拉取" : "未推送"));
         syncNote(bits.join(" · "), true);

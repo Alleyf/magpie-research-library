@@ -249,6 +249,118 @@ function alive(at, item) {
   return itemTs(item) > ts(at);   // 删除之后又被改过 → 让它活过来
 }
 
+/* ---------- 按名称 / 链接去重（v0.10.2） ----------
+   两台机器各自加过同一个链接、或者一次粘贴重复导入，会拿到两个不同 id 的同一条资源。
+   合并后按「链接归一」为主键、没有链接时按「标题归一」为主键收敛成一条：
+   保留较新的那条，把较旧那条里非空的字段补进来，并让关系改指向留下的那条。 */
+function normTitle(t) {
+  return String(t || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+function dupKey(r) {
+  const u = normUrl(r?.url);
+  if (/^https?:\/\//.test(u)) return "u:" + u;
+  const t = normTitle(r?.title);
+  return t ? "t:" + t : null;
+}
+function mergeMissing(win, lose) {
+  for (const [k, v] of Object.entries(lose)) {
+    if (k === "id") continue;
+    const cur = win[k];
+    const curEmpty = cur == null || cur === "" || (Array.isArray(cur) && !cur.length);
+    const hasV = v != null && v !== "" && (!Array.isArray(v) || v.length);
+    if (curEmpty && hasV) win[k] = v;
+  }
+  for (const k of ["stages", "tags", "repoTopics"]) {
+    const a = Array.isArray(win[k]) ? win[k] : [];
+    const b = Array.isArray(lose[k]) ? lose[k] : [];
+    if (b.length) win[k] = [...new Set([...a, ...b])];
+  }
+  if (Array.isArray(win.stages) && win.stages.length) win.stage = win.stages[0];
+  for (const k of ["stars", "useCount", "rating"]) {
+    const a = Number(win[k]) || 0;
+    const b = Number(lose[k]) || 0;
+    if (b > a) win[k] = b;
+  }
+  if (ts(lose.updatedAt) > ts(win.updatedAt)) win.updatedAt = lose.updatedAt;
+}
+// 就地把一组资源收敛掉重复项；返回留下的资源 + 「被删 id -> 留下 id」映射
+function collapse(resources, stats) {
+  const groups = new Map();
+  for (const r of resources) {
+    const k = dupKey(r);
+    if (!k) continue;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  const mergeMap = new Map();
+  const drop = new Set();
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    // 较新的赢；时间完全一样时取小 id —— 两台机器算出来的赢家因此一致，不会来回翻
+    list.sort((a, b) => itemTs(b) - itemTs(a) || Number(a.id) - Number(b.id));
+    const win = list[0];
+    for (const lose of list.slice(1)) {
+      mergeMissing(win, lose);
+      drop.add(Number(lose.id));
+      mergeMap.set(Number(lose.id), Number(win.id));
+      stats.merged = (stats.merged || 0) + 1;
+    }
+  }
+  // 第二轮：没有链接的条目按「名称」对齐 —— 同名的并成一条（有链接的那条优先留下，链接补不丢）
+  const byTitle = new Map();
+  for (const r of resources) {
+    if (drop.has(Number(r.id))) continue;
+    const t = normTitle(r.title);
+    if (!t) continue;
+    if (!byTitle.has(t)) byTitle.set(t, []);
+    byTitle.get(t).push(r);
+  }
+  for (const list of byTitle.values()) {
+    if (list.length < 2) continue;
+    const linked = list.filter((r) => /^https?:\/\//.test(normUrl(r.url)));
+    const linkless = list.filter((r) => !/^https?:\/\//.test(normUrl(r.url)));
+    if (!linkless.length) continue;
+    let win;
+    if (linked.length === 1) win = linked[0];
+    else if (linked.length === 0) win = linkless.sort((a, b) => itemTs(b) - itemTs(a) || Number(a.id) - Number(b.id))[0];
+    else continue;  // 同名但各自有不同的链接 → 是不同东西，别动
+    for (const lose of list) {
+      if (lose === win) continue;
+      mergeMissing(win, lose);
+      drop.add(Number(lose.id));
+      mergeMap.set(Number(lose.id), Number(win.id));
+      stats.merged = (stats.merged || 0) + 1;
+    }
+  }
+  if (!drop.size) return { resources, mergeMap };
+  return { resources: resources.filter((r) => !drop.has(Number(r.id))), mergeMap };
+}
+
+// 没有云端可合并时（首次推送）也要把本地自己的重复项收一收
+export function dedupeLibrary(lib) {
+  const L = JSON.parse(JSON.stringify(lib || {}));
+  const stats = { merged: 0 };
+  const col = collapse(L.resources || [], stats);
+  L.resources = col.resources.slice().sort((a, b) => Number(a.id) - Number(b.id));
+  const seen = new Set();
+  L.edges = (L.edges || [])
+    .map((e) => {
+      const from = col.mergeMap.get(Number(e.from)) ?? Number(e.from);
+      const to = col.mergeMap.get(Number(e.to)) ?? Number(e.to);
+      return { ...e, from, to };
+    })
+    .filter((e) => {
+      if (e.from === e.to) return false;
+      const key = edgeKey(e);
+      const swap = e.kind === "replace" ? `${Math.min(e.from, e.to)}>${Math.max(e.from, e.to)}>${e.kind}` : key;
+      if (seen.has(swap)) return false;
+      seen.add(swap);
+      return true;
+    });
+  L.edges = L.edges.map((e, i) => ({ ...e, id: "e" + (i + 1) }));
+  return { library: L, merged: stats.merged };
+}
+
 // 合并两个库。返回 { library, stats, changed }
 export function mergeLibraries(local, remote, tombstones = {}) {
   const tb = {
@@ -257,7 +369,7 @@ export function mergeLibraries(local, remote, tombstones = {}) {
     stages: tombstones.stages || {},
     edges: tombstones.edges || {},
   };
-  const stats = { added: 0, updated: 0, kept: 0, removed: 0, remapped: 0, edges: 0 };
+  const stats = { added: 0, updated: 0, kept: 0, removed: 0, remapped: 0, merged: 0, edges: 0 };
   const L = local || { collections: [], resources: [], stages: [], edges: [] };
   const R = remote || { collections: [], resources: [], stages: [], edges: [] };
 
@@ -364,7 +476,14 @@ export function mergeLibraries(local, remote, tombstones = {}) {
       stats.kept++;
     }
   }
-  const resources = [...out.values()];
+  let resources = [...out.values()];
+  const col = collapse(resources, stats);
+  resources = col.resources;
+  // 被收掉的重复项，关系要改指到留下的那一条
+  const fixId = (n) => {
+    const x = remap.get(Number(n)) ?? Number(n);
+    return col.mergeMap.get(x) ?? x;
+  };
   // 落在被删集合里的资源，清成未分类
   if (droppedColIds.size) {
     for (const r of resources) if (droppedColIds.has(Number(r.collectionId))) r.collectionId = null;
@@ -386,11 +505,9 @@ export function mergeLibraries(local, remote, tombstones = {}) {
     seen.add(swapKey);
     edges.push({ id: "e" + (edges.length + 1), from, to, kind, label: String(e.label || "") });
   };
-  for (const e of L.edges || []) pushEdge(e);
+  for (const e of L.edges || []) pushEdge({ ...e, from: fixId(e.from), to: fixId(e.to) });
   for (const e of R.edges || []) {
-    const from = remap.get(Number(e.from));
-    const to = remap.get(Number(e.to));
-    pushEdge({ ...e, from: from ?? e.from, to: to ?? e.to });
+    pushEdge({ ...e, from: fixId(e.from), to: fixId(e.to) });
   }
   stats.edges = edges.length;
 
@@ -661,9 +778,17 @@ export async function runSync(opts = {}) {
   const localLib = opts.local || null;
   if (!localLib) throw new Error("内部错误：没有拿到本地库");
   const tomb = loadSync(env).tombstones;
-  const mergeResult = remote
-    ? mergeLibraries(localLib, remote, tomb)
-    : { library: JSON.parse(JSON.stringify(localLib)), stats: { added: 0, updated: 0, kept: 0, removed: 0, remapped: 0, edges: (localLib.edges || []).length } };
+  let mergeResult;
+  if (remote) {
+    mergeResult = mergeLibraries(localLib, remote, tomb);
+  } else {
+    // 云端还是空的：先把本地自己的重名/同链接收掉，再原样推上去
+    const d = dedupeLibrary(localLib);
+    mergeResult = {
+      library: d.library,
+      stats: { added: 0, updated: 0, kept: 0, removed: 0, remapped: 0, merged: d.merged, edges: (d.library.edges || []).length },
+    };
+  }
   let merged = mergeResult.library;
   result.stats = mergeResult.stats;
   result.library = merged;
