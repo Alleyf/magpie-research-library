@@ -17,6 +17,7 @@ import { join, extname, normalize, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EDGE_KINDS, loadState, saveState, libraryStats, storeFile, fetchIconsFor } from "./lib.js";
 import { enrichResources, listModels, organizeGraph, parseEntries, pickModel } from "./ai.js";
+import { saveSync, syncStatus, runSync, recordTombstones, rememberPassword, rememberedPassword, setSessionPassword, scheduleAutoPush } from "./sync.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const UI_ROOT = join(HERE, "ui");
@@ -200,6 +201,7 @@ export async function startService({ options = {} } = {}) {
             settings: state.settings || null,
             source: state.source,
             stats: libraryStats(state.library),
+            sync: syncStatus(),
             ai: { models: m.list, error: m.error, model: state.settings?.aiModel || pickModel(m.list, "") },
           });
         }
@@ -217,17 +219,78 @@ export async function startService({ options = {} } = {}) {
           let settings = body.settings && typeof body.settings === "object" ? body.settings : undefined;
           // 页面在拿到模型列表之前可能先存一次（这时 aiModel 还是空），
           // 空值不能把用户之前选的模型冲掉。
+          const prevState = loadState();
           if (settings) {
-            const prev = loadState().settings || {};
+            const prev = prevState.settings || {};
             if (!settings.aiModel) settings = { ...settings, aiModel: prev.aiModel || "" };
             if (settings.aiAuto === undefined) settings.aiAuto = prev.aiAuto;
             if (settings.aiTimeoutSec === undefined) settings.aiTimeoutSec = prev.aiTimeoutSec;
           }
           const where = saveState(library, ui, process.env, settings);
+          // v0.10.0：保存前后对比，把删掉的资源/集合/环节/关系记成墓碑，
+          // 否则另一台机器一同步就会把它们「复活」。
+          try { recordTombstones(prevState.library, library); } catch { /* 墓碑失败不该影响保存 */ }
+          try { scheduleAutoPush(() => loadState().library); } catch { /* 自动同步失败只记状态 */ }
           return send(res, 200, {
             ok: true, file: where, savedAt: new Date().toISOString(),
             counts: { resources: library.resources.length, collections: (library.collections || []).length, edges: (library.edges || []).length },
           });
+        }
+
+        /* ---------- v0.10.0 跨端同步（GitHub 加密库） ---------- */
+        if (path === "/api/sync/status" && req.method === "GET") {
+          await rememberedPassword().catch(() => "");
+          return send(res, 200, syncStatus());
+        }
+
+        if (path === "/api/sync/config" && req.method === "POST") {
+          const body = await readBody(req);
+          const patch = {};
+          if (typeof body.repo === "string") patch.repo = body.repo.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "");
+          if (typeof body.branch === "string" && body.branch.trim()) patch.branch = body.branch.trim();
+          if (typeof body.path === "string" && body.path.trim()) patch.path = body.path.trim().replace(/^\/+/, "");
+          if (typeof body.token === "string") patch.token = body.token.trim();
+          if (body.autosync !== undefined) patch.autosync = !!body.autosync;
+          saveSync(patch);
+          if (body.password !== undefined) {
+            const pwd = String(body.password || "");
+            if (pwd) setSessionPassword(pwd);
+            if (body.remember !== undefined) {
+              const r = await rememberPassword(body.remember ? pwd : "", process.env);
+              if (!r.ok) return send(res, 200, { ...syncStatus(), rememberError: r.note || "" });
+            }
+          }
+          return send(res, 200, syncStatus());
+        }
+
+        if (path === "/api/sync/run" && req.method === "POST") {
+          const body = await readBody(req);
+          const state0 = loadState();
+          const local = body.library && Array.isArray(body.library.resources) ? body.library : state0.library;
+          const mode = body.mode === "pull" || body.mode === "push" ? body.mode : "both";
+          try {
+            const out = await runSync({ password: body.password || "", mode, local });
+            // 合并结果落盘（页面接着会把这份库接过去）
+            saveState(out.library, state0.ui, process.env, state0.settings);
+            const after = loadState();
+            return send(res, 200, {
+              ok: true, mode: out.mode, stats: out.stats, created: out.created,
+              pushed: out.pushed, pulled: out.pulled, tokenSource: out.tokenSource,
+              library: after.library, ui: after.ui || null, settings: after.settings || null,
+              sync: syncStatus(),
+            });
+          } catch (err) {
+            saveSync({ lastError: String(err?.message || err).slice(0, 300) });
+            return send(res, err?.code === "BAD_PASSWORD" ? 400 : 500, { error: String(err?.message || err), sync: syncStatus() });
+          }
+        }
+
+        if (path === "/api/sync/remember" && req.method === "POST") {
+          const body = await readBody(req);
+          const pwd = String(body.password || "");
+          if (pwd) setSessionPassword(pwd);
+          const r = await rememberPassword(body.remember ? pwd : "", process.env);
+          return send(res, 200, { ok: r.ok, remembered: r.remembered, note: r.note || "", sync: syncStatus() });
         }
 
         if (path === "/api/models" && req.method === "GET") {

@@ -29,6 +29,7 @@
       <button id="enrich-btn" type="button" class="ghost" title="用模型给缺元信息的资源补一句话用途、标签、环节，并抓 star / 仓库描述 / SKILL 名称">AI 补全元信息</button>
       <button id="prompt-btn" type="button" class="ghost" title="把资源库整理成一段提示词，复制给任意 agent 使用">生成 Agent 提示词</button>
       <button id="batch-btn" type="button" class="ghost">多选</button>
+      <button id="sync-btn" type="button" class="ghost" title="跨端同步：把库加密后存进你自己的 GitHub 私有仓库，别的电脑填同样的仓库和密码就能拿到">同步</button>
       <button id="export-btn" type="button" class="ghost">导出</button>
       <button id="import-btn" type="button" class="ghost">导入</button>
       <button id="add-btn" type="button" class="primary">＋ 添加资源</button>
@@ -207,6 +208,34 @@
           <button type="button" id="reai-close">取消</button>
         </div>
         <p class="hint">逐条进度在右下角卡片里（可随时停止、点「详情」看全文）。覆盖范围：用途 / 场景 / 标签 / 科研环节 / 类型 / star / SKILL 名。</p>
+      </section>
+
+      <section id="sync-panel" class="panel" hidden>
+        <h2>跨端同步（GitHub 加密库）</h2>
+        <p class="hint">把整个资源库用你的密码加密后，存进你自己的一个 GitHub 私有仓库。仓库里只有密文 —— 密钥在本地由密码派生（scrypt → AES-256-GCM），密码不上传、也不写进仓库。别的电脑装同一个插件，填同样的仓库、分支、路径和密码，就能拿到同一份库。</p>
+        <div class="grid2">
+          <label>仓库（owner/repo，新建就写个不存在的名字）<input id="sync-repo" type="text" placeholder="Alleyf/research-library-sync" autocomplete="off"></label>
+          <label>分支<input id="sync-branch" type="text" placeholder="main" autocomplete="off"></label>
+        </div>
+        <div class="grid2">
+          <label>文件路径<input id="sync-path" type="text" placeholder="library.enc.json" autocomplete="off"></label>
+          <label>GitHub token（留空就用本机 gh 登录）<input id="sync-token" type="password" placeholder="ghp_… / 留空自动读 gh auth token" autocomplete="off"></label>
+        </div>
+        <label>密码（加密密钥；每台电脑都要填同一份，忘了就打不开云端备份）<input id="sync-pass" type="password" placeholder="至少 8 位，别用你在别处用过的密码" autocomplete="new-password"></label>
+        <div class="row">
+          <label class="radio"><input type="checkbox" id="sync-remember"> 在这台电脑记住密码（Windows 用系统凭据加密保存）</label>
+          <label class="radio"><input type="checkbox" id="sync-auto"> 改了之后自动推送到 GitHub</label>
+        </div>
+        <p id="sync-status" class="hint">还没同步过。</p>
+        <div class="row">
+          <button type="button" id="sync-run" class="primary">同步（拉取 + 合并 + 推送）</button>
+          <button type="button" id="sync-pull">只拉取</button>
+          <button type="button" id="sync-push">只推送</button>
+          <span id="sync-notice" class="notice"></span>
+          <span class="spacer"></span>
+          <button type="button" id="sync-close">关闭</button>
+        </div>
+        <p class="hint">合并规则：资源按 id + 修改时间逐条合并 —— 两台机器各自新增、各自改动都不会丢；删除会留「墓碑」，在另一端不会复活。集合与环节按名字合并（改名会在另一端留一个空集合，删掉即可）；关系按「起点→终点→类型」合并。id 撞车时自动给远端那条换新 id。</p>
       </section>
 
       <section id="job-panel" class="panel" hidden>

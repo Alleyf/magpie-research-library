@@ -94,7 +94,7 @@
     });
   }
   /* --- 设置面板统一收进模态窗（v0.7.4：不再向下展开把列表挤走） --- */
-  var PANEL_IDS = ["stage-panel", "manage-panel", "add-panel", "enrich-panel", "reai-panel", "ai-panel", "job-panel", "prompt-panel", "io-panel"];
+  var PANEL_IDS = ["stage-panel", "manage-panel", "add-panel", "enrich-panel", "reai-panel", "ai-panel", "job-panel", "prompt-panel", "io-panel", "sync-panel"];
   function mountPanels() {
     var body = $("modal-body");
     if (!body) return;
@@ -2186,6 +2186,176 @@
     });
   }
 
+  /* --- v0.10.0：跨端同步（GitHub 加密库） ---
+     页面沙箱不能外联，所以 GitHub 读写、加解密全在插件服务里做；
+     这里只负责：收集配置、触发同步、把合并后的库接过来。 */
+  var SYNC = { busy: false, status: null };
+  function syncStamp(iso) {
+    if (!iso) return "从没";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    var p = function (n) { return n < 10 ? "0" + n : "" + n; };
+    return (d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+  function renderSyncStatus(s) {
+    if (!s) return;
+    SYNC.status = s;
+    var bits = [];
+    bits.push(s.configured ? (s.repo + " @" + s.branch + " · " + s.path) : "还没配仓库");
+    bits.push("本机 " + (s.device || "这台电脑"));
+    // 推送/拉取时间取较新的那个，别让用户去分辨哪个是哪个
+    var latest = (s.lastPushAt || "") > (s.lastPullAt || "") ? s.lastPushAt : s.lastPullAt;
+    bits.push("上次同步 " + syncStamp(latest));
+    if (s.autosync) bits.push("自动推送开");
+    if (s.remember) bits.push("密码已记住");
+    $("sync-status").textContent = bits.join(" · ");
+    var notice = $("sync-notice");
+    if (notice && s.lastError && !notice.textContent) notice.textContent = "上次失败：" + s.lastError;
+    var btn = $("sync-btn");
+    if (btn) {
+      btn.classList.toggle("warn", !!s.lastError);
+      btn.title = s.configured
+        ? "跨端同步：" + s.repo + "（上次推送 " + syncStamp(s.lastPushAt) + "）" + (s.lastError ? " · 上次失败：" + s.lastError : "")
+        : "跨端同步：把库加密后存进你自己的 GitHub 私有仓库";
+    }
+  }
+  function fillSyncForm(s) {
+    if (!s) return;
+    $("sync-repo").value = s.repo || "";
+    $("sync-branch").value = s.branch || "main";
+    $("sync-path").value = s.path || "library.enc.json";
+    $("sync-auto").checked = !!s.autosync;
+    $("sync-remember").checked = !!s.remember;
+    $("sync-pass").placeholder = s.remember
+      ? "已在这台电脑记住（要换密码就重新填）"
+      : "至少 8 位，别用你在别处用过的密码";
+    $("sync-token").placeholder = s.hasToken
+      ? "已保存 token（要换就重新填）"
+      : "ghp_… / 留空自动读 gh auth token";
+    renderSyncStatus(s);
+  }
+  function syncConfigBody() {
+    var body = {
+      repo: $("sync-repo").value.trim(),
+      branch: $("sync-branch").value.trim() || "main",
+      path: $("sync-path").value.trim() || "library.enc.json",
+      autosync: !!$("sync-auto").checked,
+      password: $("sync-pass").value,
+      remember: !!$("sync-remember").checked,
+    };
+    var tok = $("sync-token").value.trim();
+    if (tok) body.token = tok;   // 留空 = 沿用已保存的 / 用本机 gh 登录
+    return body;
+  }
+  // 同步回来之后整页换库：和 bootstrap 走同一套迁移 / 图标补全
+  function applySynced(lib) {
+    if (!lib || !Array.isArray(lib.resources)) return;
+    var seed = window.__SEED__ || { version: 1, collections: [], resources: [] };
+    var warm = {
+      version: 1, collections: lib.collections || [],
+      resources: lib.resources, stages: lib.stages, edges: lib.edges,
+    };
+    migrate(warm);
+    backfillIcons(warm, seed);
+    batch.on = false; batch.selected = {};
+    if ($("batch-bar")) $("batch-bar").hidden = true;
+    if (!$("detail").hidden) closeDetail();
+    boot(warm, null);
+    $("save-state").textContent = "已同步";
+  }
+  function syncNote(text, ok) {
+    var el = $("sync-notice");
+    if (!el) return;
+    el.textContent = text;
+    el.className = ok ? "sync-ok" : "notice";
+  }
+  function syncRun(mode, opts) {
+    opts = opts || {};
+    if (SYNC.busy) { if (!opts.silent) toast("同步正在进行，等它跑完"); return; }
+    var body = syncConfigBody();
+    if (!body.repo) {
+      syncNote("先填仓库，比如 Alleyf/research-library-sync");
+      return;
+    }
+    var remembered = !!(SYNC.status && SYNC.status.remember);
+    if (!body.password && !remembered) {
+      syncNote("先填密码：它是加密密钥，云端只存密文");
+      $("sync-pass").focus();
+      return;
+    }
+    if (body.password && body.password.length < 8) {
+      syncNote("密码至少 8 位：它是唯一能解开云端备份的钥匙");
+      $("sync-pass").focus();
+      return;
+    }
+    SYNC.busy = true;
+    var btns = ["sync-run", "sync-pull", "sync-push"].map($).filter(Boolean);
+    btns.forEach(function (b) { b.disabled = true; });
+    syncNote(mode === "pull" ? "拉取中…" : mode === "push" ? "推送中…" : "同步中…（拉取 → 合并 → 加密 → 推送）", true);
+    api("/api/sync/config", { body: body })
+      .then(function () {
+        return api("/api/sync/run", { body: { password: body.password, mode: mode, library: state } });
+      })
+      .then(function (data) {
+        if (data.sync) fillSyncForm(data.sync);
+        applySynced(data.library);
+        // 记住密码这种动作放在同步成功之后：密码错了不会被悄悄存下来
+        if (body.remember && body.password) {
+          api("/api/sync/remember", { body: { password: body.password, remember: true } })
+            .then(function (r) { if (r && r.sync) renderSyncStatus(r.sync); })
+            .catch(function () { /* 记不住不影响同步 */ });
+        }
+        var st = data.stats || {};
+        var bits = [];
+        if (!data.pulled && data.pushed) bits.push("首次推送 " + (data.library.resources || []).length + " 条");
+        else {
+          if (st.added) bits.push("新增 " + st.added);
+          if (st.updated) bits.push("更新 " + st.updated);
+          if (st.removed) bits.push("移除 " + st.removed);
+          if (st.remapped) bits.push("id 避让 " + st.remapped);
+          if (!bits.length) bits.push("没有变化");
+        }
+        if (data.created) bits.push("新建了云端仓库");
+        bits.push(data.pushed ? "已推送" : (mode === "pull" ? "只拉取" : "未推送"));
+        syncNote(bits.join(" · "), true);
+        if (!opts.silent) toast("同步完成：" + bits.join(" · "));
+      })
+      .catch(function (err) {
+        syncNote(err.message || String(err));
+        if (!opts.silent) toast("同步失败：" + (err.message || err));
+        else $("save-state").textContent = "自动同步失败";
+        api("/api/sync/status").then(renderSyncStatus).catch(function () { /* 忽略 */ });
+      })
+      .then(function () {
+        SYNC.busy = false;
+        btns.forEach(function (b) { b.disabled = false; });
+      });
+  }
+  function openSync() {
+    openPanel("sync-panel");
+    $("sync-notice").textContent = "";
+    api("/api/sync/status").then(fillSyncForm).catch(function (err) {
+      $("sync-status").textContent = "读不到同步配置：" + (err.message || err);
+    });
+  }
+  function wireSync() {
+    $("sync-btn").addEventListener("click", function () {
+      if (panelOpen() && !$("sync-panel").hidden) { closePanels(); return; }
+      openSync();
+    });
+    $("sync-close").addEventListener("click", closePanels);
+    $("sync-run").addEventListener("click", function () { syncRun("both"); });
+    $("sync-pull").addEventListener("click", function () { syncRun("pull"); });
+    $("sync-push").addEventListener("click", function () { syncRun("push"); });
+    $("sync-auto").addEventListener("change", function () {
+      var body = syncConfigBody();
+      api("/api/sync/config", { body: body }).then(function (s) {
+        renderSyncStatus(s);
+        toast($("sync-auto").checked ? "已开自动推送：改完 20 秒后推到 GitHub（需要密码在内存或已记住）" : "已关自动推送");
+      }).catch(function (err) { toast("保存设置失败：" + (err.message || err)); });
+    });
+  }
+
   function aiEnrich(ids, opts) {
     opts = opts || {};
     if (AI.busy) { toast("上一个 AI 任务还在跑，进度在右下角"); return false; }
@@ -3836,6 +4006,7 @@
     wireBatch();
     wireTopo();
     wireReai();
+    wireSync();
     $("mode-library").addEventListener("click", function () {
       ui.mode = "library"; scheduleSave(); render();
     });
@@ -3869,6 +4040,13 @@
       if (data.settings && data.settings.aiModel) AI.model = data.settings.aiModel;
       if (data.settings && Number(data.settings.aiTimeoutSec) >= 15) AI.timeoutSec = Number(data.settings.aiTimeoutSec);
       renderAiControls();
+      if (data.sync) {
+        renderSyncStatus(data.sync);
+        // 开了自动同步、密码也记住过：起来先拉一次，把另一台机器的改动接过来
+        if (data.sync.configured && data.sync.autosync && data.sync.remember) {
+          setTimeout(function () { syncRun("pull", { silent: true }); }, 2200);
+        }
+      }
       var library = data.library;
       if (library && Array.isArray(library.resources)) {
         var warm = { version: 1, collections: library.collections || [],
