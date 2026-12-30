@@ -212,13 +212,13 @@
 
       <section id="sync-panel" class="panel" hidden>
         <h2>跨端同步（GitHub 加密库）</h2>
-        <p class="hint">把整个资源库用你的密码加密后，存进你自己的一个 GitHub 私有仓库。仓库里只有密文 —— 密钥在本地由密码派生（scrypt → AES-256-GCM），密码不上传、也不写进仓库。别的电脑装同一个插件，填同样的仓库、分支、路径和密码，就能拿到同一份库。</p>
+        <p class="hint">把整个资源库用你的密码加密后，存进你自己的一个 GitHub 私有仓库。仓库里只有密文 —— 密钥在本地由密码派生（scrypt → AES-256-GCM），密码不上传、也不写进仓库。别的电脑装同一个插件，填同样的仓库、分支、路径和密码，就能拿到同一份库。文件路径可以带子目录（如 <code>data/library.enc.json</code>），目录不存在会自动建。</p>
         <div class="grid2">
           <label>仓库（owner/repo，新建就写个不存在的名字）<input id="sync-repo" type="text" placeholder="Alleyf/research-library-sync" autocomplete="off"></label>
           <label>分支<input id="sync-branch" type="text" placeholder="main" autocomplete="off"></label>
         </div>
         <div class="grid2">
-          <label>文件路径<input id="sync-path" type="text" placeholder="library.enc.json" autocomplete="off"></label>
+          <label>文件路径（可以带子目录）<input id="sync-path" type="text" placeholder="data/library.enc.json" autocomplete="off"></label>
           <label>GitHub token（留空就用本机 gh 登录）<input id="sync-token" type="password" placeholder="ghp_… / 留空自动读 gh auth token" autocomplete="off"></label>
         </div>
         <label>密码（加密密钥；每台电脑都要填同一份，忘了就打不开云端备份）<input id="sync-pass" type="password" placeholder="至少 8 位，别用你在别处用过的密码" autocomplete="new-password"></label>

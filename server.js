@@ -17,7 +17,7 @@ import { join, extname, normalize, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EDGE_KINDS, loadState, saveState, libraryStats, storeFile, fetchIconsFor } from "./lib.js";
 import { enrichResources, listModels, organizeGraph, parseEntries, pickModel } from "./ai.js";
-import { saveSync, syncStatus, runSync, recordTombstones, rememberPassword, rememberedPassword, setSessionPassword, scheduleAutoPush } from "./sync.js";
+import { saveSync, syncStatus, runSync, recordTombstones, rememberPassword, rememberedPassword, setSessionPassword, scheduleAutoPush, cleanSyncPath } from "./sync.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const UI_ROOT = join(HERE, "ui");
@@ -248,7 +248,9 @@ export async function startService({ options = {} } = {}) {
           const patch = {};
           if (typeof body.repo === "string") patch.repo = body.repo.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "");
           if (typeof body.branch === "string" && body.branch.trim()) patch.branch = body.branch.trim();
-          if (typeof body.path === "string" && body.path.trim()) patch.path = body.path.trim().replace(/^\/+/, "");
+          if (typeof body.path === "string" && body.path.trim()) {
+            try { patch.path = cleanSyncPath(body.path); } catch (err) { return send(res, 400, { error: String(err?.message || err) }); }
+          }
           if (typeof body.token === "string") patch.token = body.token.trim();
           if (body.autosync !== undefined) patch.autosync = !!body.autosync;
           saveSync(patch);

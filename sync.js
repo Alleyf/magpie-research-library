@@ -42,10 +42,12 @@ function syncFile(env = process.env) {
 export function loadSync(env = process.env) {
   try {
     const hit = JSON.parse(readFileSync(syncFile(env), "utf8"));
+    let path = DEFAULT_PATH;
+    try { path = cleanSyncPath(hit.path || DEFAULT_PATH); } catch { path = DEFAULT_PATH; }
     return {
       repo: String(hit.repo || ""),
       branch: String(hit.branch || DEFAULT_BRANCH),
-      path: String(hit.path || DEFAULT_PATH),
+      path,
       token: String(hit.token || ""),
       autosync: !!hit.autosync,
       remember: hit.remember && typeof hit.remember === "object" ? hit.remember : null,
@@ -465,6 +467,25 @@ export function recordTombstones(prevLib, nextLib, env = process.env) {
 
 /* ---------- GitHub ---------- */
 
+// v0.10.1：允许把加密库放进子目录（比如 data/library.enc.json）。
+// GitHub Contents API 的路径是「每段单独编码」的，整条 encodeURIComponent 会把 / 变成 %2F 而 404。
+export function cleanSyncPath(raw) {
+  const parts = String(raw || "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .split("/")
+    .map((s) => s.trim())
+    .filter((s) => s && s !== ".");
+  if (!parts.length) return DEFAULT_PATH;
+  if (parts.some((s) => s === "..")) throw new Error("文件路径里不能有 ..（只能往下钻子目录）");
+  return parts.join("/");
+}
+
+function apiPath(cfg) {
+  return cleanSyncPath(cfg.path).split("/").map(encodeURIComponent).join("/");
+}
+
 function pickToken(cfg) {
   if (cfg.token) return Promise.resolve({ token: cfg.token, source: "配置里的 token" });
   return new Promise((resolve) => {
@@ -511,7 +532,7 @@ function githubError(status, data) {
 }
 
 async function getContents(cfg, token) {
-  const api = `/repos/${cfg.repo}/contents/${encodeURIComponent(cfg.path)}?ref=${encodeURIComponent(cfg.branch)}`;
+  const api = `/repos/${cfg.repo}/contents/${apiPath(cfg)}?ref=${encodeURIComponent(cfg.branch)}`;
   try {
     const data = await gh("GET", api, { token });
     if (Array.isArray(data)) throw new Error("云端路径指向的是目录，请把「文件路径」写成一个文件");
@@ -529,7 +550,7 @@ async function putContents(cfg, token, { text, sha, message }) {
     branch: cfg.branch,
     ...(sha ? { sha } : {}),
   };
-  return gh("PUT", `/repos/${cfg.repo}/contents/${encodeURIComponent(cfg.path)}`, { token, body });
+  return gh("PUT", `/repos/${cfg.repo}/contents/${apiPath(cfg)}`, { token, body });
 }
 
 async function ensureRepo(cfg, token, env) {
